@@ -1,4 +1,17 @@
-# 当前桌面发行包：Windows 11月14日 / Ubuntu 11月15日
+# PICO 桌面开发控制台 2026.12.08
+
+| 平台 | 下载 | 启动 |
+| --- | --- | --- |
+| Windows x64 | [ZIP](https://github.com/pico-humanoid/pico-firmware/releases/download/desktop-v2026.12.08/PICO-Workbench-Windows-x64.zip) | 解压后运行「打开开发控制台.cmd」 |
+| Ubuntu 24.04 x86_64 | [tar.gz](https://github.com/pico-humanoid/pico-firmware/releases/download/desktop-v2026.12.08/PICO-Workbench-Ubuntu-24.04-x86_64.tar.gz) | 解压后运行 `bash 打开开发控制台.sh` |
+
+[完整发布说明与 SHA-256 校验文件](https://github.com/pico-humanoid/pico-firmware/releases/tag/desktop-v2026.12.08)
+
+「实验中心 → 上位机联调」提供板端 PID 模拟电机、实体 MCU 替代虚拟 MCU 和 UART 279 字节收发验证。G474 以 200 Hz 运行位置 PID、速度 PI、完整 MIT、零力矩或阻尼控制与电机模型，以 20 Hz 上报板端状态。Ubuntu 的 PID 实验使用 ROS 2 Jazzy。ROS 2 串口桥将话题消息转换为 TinyFrame，经 ST-LINK USB 传输。[PID 模拟电机与 ROS 2 通信协议](pid-sim-ros2-protocol.md)
+
+12 月 6 日已在实体 G474、USB 和 Ubuntu ROS 2 上验证五种模式、心跳失能、有限行程和连续旋转。电机为板端模型。
+
+## 2026 年 11 月历史版本
 
 本次Windows包：[PICO-Windows-x64-20261114_215203.zip](https://github.com/pico-humanoid/pico-firmware/releases/download/desktop-v2026.11.14/PICO-Windows-x64-20261114_215203.zip)。请完整解压后启动，不在ZIP内运行；首次USB驱动可能需要管理员权限。
 
