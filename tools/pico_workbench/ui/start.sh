@@ -2,6 +2,16 @@
 set -euo pipefail
 ui_dir="$(cd -- "$(dirname -- "$0")" && pwd)"
 project_dir="$(dirname -- "$ui_dir")"
+# ROS 2 uses the system Python and native libraries.
+if [[ -f "$ui_dir/pid_sim/ros_env.sh" ]]; then
+  set +u
+  source "$ui_dir/pid_sim/ros_env.sh"
+  set -u
+  if command -v ros2 >/dev/null && ros2 pkg executables pico_ros2 | grep -Fxq 'pico_ros2 pid_sim_bridge'; then
+    mkdir -p "$project_dir/logs"
+    exec /usr/bin/python3 "$ui_dir/native.py" "$@"
+  fi
+fi
 if [[ -x "$project_dir/../PICOConsole" ]]; then
   exec "$project_dir/../PICOConsole" "$@"
 fi

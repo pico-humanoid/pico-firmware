@@ -20,7 +20,7 @@
 /* Includes ------------------------------------------------------------------*/
 #include "main.h"
 #include "stm32g4xx_it.h"
-#if defined(PICO_MOTOR_ENABLE)
+#if defined(PICO_MOTOR_ENABLE) || defined(PICO_MCU_SIM)
 #include "usart.h"
 #endif
 /* Private includes ----------------------------------------------------------*/
@@ -231,7 +231,7 @@ void LPUART1_IRQHandler(void)
 {
   BoardFsmApp_UartIrq();
 }
-#elif defined(PICO_MOTOR_ENABLE)
+#elif defined(PICO_MOTOR_ENABLE) || defined(PICO_MCU_SIM)
 void LPUART1_IRQHandler(void){HAL_UART_IRQHandler(&hlpuart1);}
 #endif
 

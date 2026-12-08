@@ -88,3 +88,8 @@ Windows 与 Ubuntu 24.04 x86_64 的公开便携程序已发布，包含 Python/T
 验证：python -m unittest discover -s ui/tests -v。日志改版加入了单位换算、报文计数、零计数误报、ID 筛选、报告发现、分页和实时阅读位置检查。Windows 已实际读取回环、设备 CSV/LOG、USB-CAN JSONL；Windows 与 Ubuntu 24.04 WSL2 中各 53 项检查通过；两套便携程序均通过换目录自检，完整包的六种实验均已软件编译。此次打包未进行实物 USB/CAN 验收。
 
 本地 2026-11-09：电池 BMS、电源板和双设备读取已统一为 CAN3（PA15 TX / PA8 RX，AF11；底板 CN5/CN6）。四个配置的编译入口不变。旧 CAN1 镜像需要重新烧录才能切换物理接口。
+
+
+## 2026-12-03：板端 PID 模拟电机与 ROS 2
+
+实验中心 → 上位机联调 → PID模拟电机 · ROS 2。集成窗口包含PID固件编译、烧录、USB桥接启动、参数/目标下发、四组波形和同窗日志。右上角可勾选「显示 ROS 2 通信窗口」，观察DDS节点、话题、QoS、实时消息与ROS日志。取消观察不会停止PID实验。详细说明见 pid_sim/README_使用说明.md。重新启动控制台加载新入口。

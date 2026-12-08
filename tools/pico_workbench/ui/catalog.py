@@ -38,6 +38,22 @@ def _all_builtins():
          "cmake_options": {"PICO_APP": "Can3Bench"}, "board_baud": 115200, "capture_seconds": 25, "builtin": True},
     ]
     device_root = ROOT / "projects/pico-firmware/firmware/PICO_CAN"
+    if (device_root / "App/mcu_sim.c").is_file():
+        items.append({
+            "id": "McuSim", "name": "实体 MCU 替代虚拟 MCU · Linux 联调",
+            "description": "ST-LINK USB 115200 8N1。上报 32 个模拟关节并接收 MIT 指令，不使用 CAN。",
+            "base_mode": "Custom", "project_dir": str(device_root), "build_type": "Debug",
+            "elf_name": "PICO_CAN.elf", "toolchain": "cmake/gcc-arm-none-eabi.cmake",
+            "cmake_options": {"PICO_APP": "McuSim"}, "board_baud": 115200, "builtin": True,
+        })
+    if (device_root / "App/uart279_bench.c").is_file():
+        items.append({
+            "id": "Uart279", "name": "UART 279 字节收发测试",
+            "description": "ST-LINK 虚拟串口，115200 8N1。开发板每 50 ms 发送 293 字节 TinyFrame。",
+            "base_mode": "Custom", "project_dir": str(device_root), "build_type": "Debug",
+            "elf_name": "PICO_CAN.elf", "toolchain": "cmake/gcc-arm-none-eabi.cmake",
+            "cmake_options": {"PICO_APP": "Uart279"}, "board_baud": 115200, "builtin": True,
+        })
     if (device_root / "App/board_fsm_app.c").is_file():
         items.append({
             "id": "BoardFsm", "name": "状态机单板验证",

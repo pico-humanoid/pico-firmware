@@ -24,7 +24,11 @@
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
-#if defined(PICO_BOARD_FSM)
+#if defined(PICO_MCU_SIM)
+#include "mcu_sim.h"
+#elif defined(PICO_UART279)
+#include "uart279_bench.h"
+#elif defined(PICO_BOARD_FSM)
 #include "board_fsm_app.h"
 #elif defined(PICO_MOTOR_ENABLE)
 #include "motor_enable_app.h"
@@ -108,8 +112,8 @@ int main(void)
   /* Initialize all configured peripherals */
   MX_GPIO_Init();
   MX_LPUART1_UART_Init();
-#if defined(PICO_BOARD_FSM)
-  /* Board FSM bench uses LPUART1 and the LED only. */
+#if defined(PICO_MCU_SIM) || defined(PICO_UART279) || defined(PICO_BOARD_FSM)
+  /* UART-only benches skip FDCAN initialization. */
 #elif defined(PICO_CAN_PERIODIC_TX)
   /* The periodic app configures only the selected CAN instance. */
 #elif defined(PICO_CAN_MULTI_TEST)
@@ -122,7 +126,11 @@ int main(void)
   MX_FDCAN1_Init();
 #endif
   /* USER CODE BEGIN 2 */
-#if defined(PICO_BOARD_FSM)
+#if defined(PICO_MCU_SIM)
+  McuSim_Init(&hlpuart1);
+#elif defined(PICO_UART279)
+  Uart279_Init(&hlpuart1);
+#elif defined(PICO_BOARD_FSM)
   BoardFsmApp_Init(&hlpuart1);
 #elif defined(PICO_MOTOR_ENABLE)
   MotorEnableApp_Init(&hfdcan1,&hlpuart1);
@@ -168,7 +176,11 @@ int main(void)
     /* USER CODE END WHILE */
 
     /* USER CODE BEGIN 3 */
-#if defined(PICO_BOARD_FSM)
+#if defined(PICO_MCU_SIM)
+    McuSim_Step();
+#elif defined(PICO_UART279)
+    Uart279_Step();
+#elif defined(PICO_BOARD_FSM)
     BoardFsmApp_Step();
 #elif defined(PICO_MOTOR_ENABLE)
     MotorEnableApp_Step();

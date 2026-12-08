@@ -1,0 +1,41 @@
+# MCU 上行量程和下行范围。修改后须与 MCU 固件的串口协议配置一致。
+mcu_ranges:
+  # 电机（rad、rad/s、N·m、°C）
+  MIN_POSITION: -12.57
+  MAX_POSITION: 12.57
+  MIN_SPEED: -35
+  MAX_SPEED: 35
+  MIN_TORQUE: -50
+  MAX_TORQUE: 50
+  MIN_MOTOR_TEMP: -30
+  MAX_MOTOR_TEMP: 225
+
+  # 电源板（V、A、°C）
+  MIN_VBUS: 20
+  MAX_VBUS: 65
+  MIN_VMBUS: 0
+  MAX_VMBUS: 75
+  MIN_BOARD_CURRENT: 0
+  MAX_BOARD_CURRENT: 50
+  MIN_BOARD_TEMP: -30
+  MAX_BOARD_TEMP: 225
+
+  # 电池 BMS（V、A、°C）
+  MIN_VB: 0
+  MAX_VB: 75
+  MIN_BAT_CURRENT: -50
+  MAX_BAT_CURRENT: 50
+  MIN_BAT_TEMP: -30
+  MAX_BAT_TEMP: 225
+
+  # MIT 下行指令（N·m/rad、N·m·s/rad、rad、rad/s、N·m）
+  MIN_KP: 0
+  MAX_KP: 500
+  MIN_KD: 0
+  MAX_KD: 5
+  MIN_QR: -12.57
+  MAX_QR: 12.57
+  MIN_DQR: -13
+  MAX_DQR: 13
+  MIN_TAU_FF: -14
+  MAX_TAU_FF: 14

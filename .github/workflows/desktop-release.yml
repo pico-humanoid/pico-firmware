@@ -3,7 +3,7 @@ name: PICO desktop portable release
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, desktop-2026-12-08]
     paths:
       - 'tools/pico_workbench/**'
       - '.github/workflows/desktop-release.yml'
@@ -78,8 +78,8 @@ jobs:
           retention-days: 14
 
   publish:
-    # Branch pushes validate only; never replace a historical release.
-    if: github.event_name == 'workflow_dispatch'
+    # Publish this release from its dedicated branch after both builds pass.
+    if: github.ref == 'refs/heads/desktop-2026-12-08'
     needs: build
     runs-on: ubuntu-24.04
     steps:
@@ -95,10 +95,10 @@ jobs:
           GH_REPO: ${{ github.repository }}
           COMMIT: ${{ github.sha }}
         run: |
-          tag=desktop-ci-${COMMIT:0:8}
+          tag=desktop-v2026.12.08
           if gh release view "$tag" >/dev/null 2>&1; then
             gh release upload "$tag" release-assets/* --clobber
             gh release edit "$tag" --notes-file docs/desktop-workbench.md
           else
-            gh release create "$tag" release-assets/* --target "$COMMIT" --title 'PICO 桌面工具 · CI验证构建' --notes-file docs/desktop-workbench.md
+            gh release create "$tag" release-assets/* --target "$COMMIT" --title 'PICO 开发控制台 2026.12.08 · Windows / Ubuntu' --notes-file docs/desktop-workbench.md
           fi

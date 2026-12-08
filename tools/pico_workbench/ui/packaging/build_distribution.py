@@ -39,6 +39,12 @@ def seed_project(destination, workbench, repo=None, local=None):
         for name in ("ui", "scripts"):
             copy_tree(workbench / name, destination / name)
     copy_tree(device, destination / "projects/pico-firmware/firmware/PICO_CAN")
+    if repo:
+        for name in ("desktop-workbench.md", "pid-sim-ros2-protocol.md"):
+            doc = repo / "docs" / name
+            if doc.is_file():
+                (destination / "docs").mkdir(exist_ok=True)
+                shutil.copy2(doc, destination / "docs" / name)
     # Examples come only from already-public repository evidence, never private UI records.
     if repo and (repo / "logs").is_dir():
         examples = list((repo / "logs/2026-10-27").glob("*.csv"))
@@ -80,6 +86,8 @@ def assemble(output, workbench, seed, built):
             text = '#!/usr/bin/env bash\nset -euo pipefail\nroot="$(cd -- "$(dirname -- "$0")" && pwd)"\n'
             text += 'export PICO_PROJECT_ROOT="$root/project"\n'
             text += 'if [[ -d "$root/tools" ]]; then\n export PICO_TOOLS_ROOT="$root/tools"\n export PATH="$root/tools/bin:$PATH"\n export CUBE_BUNDLE_PATH="$root/tools/stm32cube/bundles"\n export CMSIS_PACK_ROOT="$root/tools/stm32cube/packs"\nfi\n'
+            if exe == "PICOConsole":
+                text += 'if [[ -x /usr/bin/python3 && -f /opt/ros/jazzy/setup.bash ]]; then exec bash "$root/project/ui/start.sh" "$@"; fi\n'
             text += f'exec "$root/{exe}"{args} "$@"\n'
             write_text(result / name, text)
         for name in ("安装桌面入口.sh", "安装USB权限.sh"):
@@ -91,7 +99,7 @@ def assemble(output, workbench, seed, built):
             copy_tree(rules, result / "usb-permissions")
     if os.name!='nt' and (workbench/'ui/packaging/ubuntu/README_使用说明.md').exists():
         shutil.copy2(workbench/'ui/packaging/ubuntu/README_使用说明.md',result/'README_使用说明.md')
-    manifest = {"version": "2026.11.24", "platform": system, "contains": ["PICOConsole", "PICOLogViewer", "PICOCLI", "Python/Tk runtime", "latest single and dual motor firmware profiles", "source workspace"],
+    manifest = {"version": "2026.12.08", "platform": system, "contains": ["PICOConsole", "PICOLogViewer", "PICOCLI", "Python/Tk runtime", "motor firmware, PID3 and ROS 2 experiment sources", "source workspace"],
                 "development_tools_bundled": False, "usb_hardware_validation": "not_run_in_package_test"}
     write_text(result / "bundle.json", json.dumps(manifest, ensure_ascii=False, indent=2))
     return result

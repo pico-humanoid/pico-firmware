@@ -1,0 +1,28 @@
+mcu_driver:
+  ros__parameters:
+    port: /dev/ttyUSB1
+    baudrate: 921600
+    read_timeout_s: 5.0
+
+    # Hardware slot order: left joints 0-6, right joints 7-13.
+    joint_slots: [0, 1, 2, 3, 4, 5, 6,
+                  7, 8, 9, 10, 11, 12, 13]
+    joint_names: [left_shoulder_joint, left_hip_roll_joint, left_hip_pitch_joint,
+                  left_hip_yaw_joint, left_knee_joint,
+                  left_ankle_pitch_joint, left_ankle_roll_joint,
+                  right_shoulder_joint, right_hip_roll_joint, right_hip_pitch_joint,
+                  right_hip_yaw_joint, right_knee_joint,
+                  right_ankle_pitch_joint, right_ankle_roll_joint]
+
+    enable_mit_commands: false
+
+    publish_joint_states: true
+    publish_battery: true
+    publish_joy: true
+    publish_diagnostics: true
+
+    # A value of 0.0 publishes on every eligible frame; positive values cap the rate.
+    joint_states_hz: 100.0
+    battery_hz: 1.0
+    joy_hz: 20.0
+    diagnostics_hz: 1.0

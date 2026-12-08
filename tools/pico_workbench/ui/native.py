@@ -12,13 +12,15 @@ import webbrowser
 
 import catalog
 from engine import LOGS, Manager, ports
+from uart_protocol_panel import add_uart_protocol
+from mcu_sim_panel import show_mcu_sim
 from experiment_log import display_line, show_legend
 import platform_tools as tools
 from log_viewer import LogViewer, error_line
 
 FONT = "Microsoft YaHei UI" if tools.WINDOWS else "Noto Sans CJK SC"
 NAMES = {"build": "编译", "flash": "烧录", "board": "板端采集", "usbcan": "USB-CAN 测试", "manual": "人工记录",
-         "fsm": "状态机单板验证"}
+         "fsm": "状态机单板验证", "uart279": "UART 279 字节接收", "mcu_sim": "实体 MCU 双向验证"}
 STATUS = {"running": "进行中", "pass": "通过", "fail": "未通过", "error": "操作异常",
           "cancelled": "已停止", "recorded": "已记录 / 待验收"}
 
@@ -95,6 +97,9 @@ class Desktop:
             'fault':('反馈超时与联动停机',lambda:self.open_motor_enable('fault')),
             'board_fsm':('状态机单板验证',self.open_board_fsm),
             'motor_fsm7':('七电机实机状态机',self.open_motor_fsm7),
+            'pid_sim':('PID模拟电机 · ROS 2',self.open_pid_sim),
+            'mcu_sim':('实体 MCU 替代虚拟 MCU',self.open_mcu_sim),
+            'uart279':('UART 279 字节基础验证',self.open_uart279),
         }
         entry=ttk.Button(work,text='进入电机实验中心  →',style='Primary.TButton',command=lambda:self.navigation.select(labs))
         entry.grid(row=0,column=0,columnspan=3,sticky='ew',pady=(0,12))
@@ -108,7 +113,8 @@ class Desktop:
                 self.action_buttons[key]=button
         groups=[('单机调试','先确认单台电机的通信与基本控制。',('tuning','speed','position')),
                 ('双机联调','同一总线，独立目标、反馈和完成进度。',('dual_tuning','dual_speed','dual_position','sync_position')),
-                ('保护验证','反馈超时、联动停机与状态机。',('fault','board_fsm','motor_fsm7'))]
+                ('保护验证','反馈超时、联动停机与状态机。',('fault','board_fsm','motor_fsm7')),
+                ('上位机联调','板端PID、ROS 2消息与串口验证。',('pid_sim','mcu_sim','uart279'))]
         for column,(title,description,keys) in enumerate(groups):
             labs.columnconfigure(column,weight=1,uniform='experiments')
             card=ttk.Frame(labs,padding=12,style='Card.TFrame');card.grid(row=0,column=column,sticky='nsew',padx=4,pady=4)
@@ -294,9 +300,62 @@ class Desktop:
         except Exception as exc:
             messagebox.showerror("打开失败", str(exc), parent=self.root)
 
+    def open_uart279(self):
+        dialog = tk.Toplevel(self.root)
+        dialog.title("UART 279 字节基础验证")
+        dialog.geometry("900x550")
+        page = ttk.Frame(dialog, padding=8)
+        page.pack(fill="both", expand=True)
+        add_uart_protocol(page, self.start_uart279)
+
+    def open_pid_sim(self):
+        if tools.WINDOWS:
+            messagebox.showinfo('Ubuntu ROS 2 实验','此集成实验使用 Ubuntu ROS 2 Jazzy，请在 Ubuntu 开发控制台运行。',parent=self.root);return
+        existing=getattr(self,'pid_app',None)
+        if existing and not existing.closing:
+            existing.root.lift();return
+        try:
+            import rclpy
+            from pid_sim.pid_console import Console
+            if not rclpy.ok():rclpy.init()
+            self.refresh_profiles('McuSim')
+            dialog=tk.Toplevel(self.root)
+            self.pid_app=Console(dialog)
+            self.tip.set('已打开板端PID模拟电机实验；可勾选“显示 ROS 2 通信窗口”。')
+        except (ImportError,OSError) as error:
+            self.tip.set('当前控制台尚未加载ROS 2；正在用集成启动器打开实验。')
+            launcher=tools.ROOT/'ui/pid_sim/start.sh'
+            log_dir=tools.ROOT/'logs';log_dir.mkdir(exist_ok=True)
+            with (log_dir/'pid_sim_start.log').open('a') as output:
+                tools.spawn(['/bin/bash',str(launcher)],stdout=output,stderr=subprocess.STDOUT,env=tools.environment())
+
+    def open_mcu_sim(self):
+        dialog = tk.Toplevel(self.root)
+        dialog.title("实体 MCU 联调")
+        dialog.geometry("900x640")
+        show_mcu_sim(dialog, self.start_mcu_sim).pack(fill="both", expand=True)
+
+    def start_mcu_sim(self, kind):
+        if not any(profile["id"] == "McuSim" for profile in self.profiles):
+            messagebox.showerror("缺少固件", "此副本缺少实体 MCU 联调固件。", parent=self.root)
+            return
+        self.refresh_profiles("McuSim")
+        self.start(kind)
+
+    def start_uart279(self, kind):
+        if not any(profile["id"] == "Uart279" for profile in self.profiles):
+            messagebox.showerror("缺少固件", "此副本没有 UART279 固件源码。", parent=self.root)
+            return
+        self.refresh_profiles("Uart279")
+        self.start(kind)
+
     def start(self, kind):
         if self.exporting():return
         try:
+            if kind == "board" and self.mode_id() == "Uart279":
+                kind = "uart279"
+            if kind == "board" and self.mode_id() == "McuSim":
+                kind = "mcu_sim"
             if kind == "board" and self.profile()["cmake_options"].get("PICO_APP") == "BoardFsm":
                 self.open_board_fsm()
                 return
@@ -310,8 +369,8 @@ class Desktop:
                 return
             if kind=='usbcan':raise ValueError('请使用微雪或灵足调试软件收发CAN报文。')
             port = ""
-            if kind in ("board", "usbcan"):
-                combo = self.board_port if kind == "board" else self.usbcan_port
+            if kind in ("board", "usbcan", "uart279", "mcu_sim"):
+                combo = self.usbcan_port if kind == "usbcan" else self.board_port
                 if combo.current() < 0:
                     raise ValueError("请先选择正确的串口。")
                 port = self.port_items[combo.current()]["device"]
@@ -540,6 +599,8 @@ class Desktop:
             return
         if active and not messagebox.askyesno("关闭控制台", "停止正在运行的任务并关闭？已有日志会保留。", parent=self.root):
             return
+        pid=getattr(self,'pid_app',None)
+        if pid and not pid.close():return
         for job in active:
             self.manager.stop(job.id)
         self.root.destroy()

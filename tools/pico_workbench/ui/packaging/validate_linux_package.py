@@ -23,7 +23,7 @@ def main():
    for name in ('cmake','ninja','openocd'):run([relocated/'tools/bin'/name,'--version'])
    if 'NotoSansCJK' not in run(['fc-match','-f','%{file}','Noto Sans CJK SC']).stdout:raise RuntimeError('Bundled Chinese font not usable')
    built={}
-   for profile in ('RS10P-Tuning','RS00-Tuning','Motors-Tuning'):
+   for profile in ('RS10P-Tuning','RS00-Tuning','Motors-Tuning','McuSim','Uart279'):
     log=run([relocated/'PICOCLI','build',profile]);built[profile]='PASS';print(profile,'frozen CLI ARM build PASS',flush=True)
    export_file=Path(temp)/'PICO 再次迁移.tar.gz'
    run([relocated/'PICOCLI','export',export_file])
@@ -40,5 +40,5 @@ def main():
      shutil.rmtree(cache)
   finally:shutil.move(relocated,original)
  sys.path.insert(0,str(Path(__file__).parent));from build_distribution import archive
- archive(original);print('Relocation and three packaged ARM builds validated; archive refreshed',flush=True)
+ archive(original);print('Relocation and five packaged ARM builds validated; archive refreshed',flush=True)
 if __name__=='__main__':main()

@@ -106,12 +106,16 @@ class Manager:
         self.lock, self.jobs = threading.RLock(), {}
 
     def start(self, kind, mode, port=""):
-        if kind not in ("build", "flash", "board", "usbcan", "fsm"):
+        if kind not in ("build", "flash", "board", "usbcan", "fsm", "uart279", "mcu_sim"):
             raise ValueError("不支持此操作。")
         tools.validate_mode(mode)
-        if kind in ("board", "usbcan", "fsm"):
+        if kind in ("board", "usbcan", "fsm", "uart279", "mcu_sim"):
             if not port or port not in {p["device"] for p in ports()}:
                 raise ValueError("请选择已连接的串口，然后重试。")
+        if kind == "mcu_sim" and mode != "McuSim":
+            raise ValueError("请选择实体 MCU 联调固件。")
+        if kind == "uart279" and mode != "Uart279":
+            raise ValueError("请选择 UART 279 字节测试固件。")
         if kind == "fsm" and mode != "BoardFsm":
             raise ValueError("状态机串口只用于单板验证配置。")
         if kind == "usbcan" and catalog.profile(mode)["base_mode"] != "External":
@@ -270,6 +274,106 @@ class Manager:
         kwargs = {"exclusive": True} if os.name != "nt" else {}
         return serial.Serial(job.port, baud, timeout=0.01 if job.kind == "usbcan" else 0.08,
                              write_timeout=1, **kwargs)
+
+    def _do_mcu_sim(self, job):
+        from mcu_sim_protocol import first_position, mit_position_frame
+        from uart279_protocol import Uart279Decoder
+        from pid_sim.ros2_sources.pico_ros2.scripts.pid_sim_protocol import frame, control_payload, config_payload
+
+        decoder = Uart279Decoder()
+        goals = (0.5, -0.5)
+        reached = 0
+        frame_count = 0
+        position = None
+        path = LOGS / ("mcu_sim_" + job.id + ".bin")
+        with self._serial(job, job.profile["board_baud"]) as uart, path.open("wb") as raw:
+            with job.lock:
+                job.files.append(path.name)
+            job.phase_set("等待真实 MCU 遥测。请确认已烧录实体 MCU 联调固件。")
+            next_heartbeat=0.0
+            deadline = time.monotonic() + 6
+            while reached < len(goals) and time.monotonic() < deadline:
+                job.checkpoint()
+                if frame_count and time.monotonic()>=next_heartbeat:
+                    uart.write(frame(0x32,control_payload(dict(slot=0,action='HEARTBEAT'))))
+                    next_heartbeat=time.monotonic()+.2
+                chunk = uart.read(min(4096, uart.in_waiting or 1))
+                raw.write(chunk)
+                positions = [value for _, payload in decoder.feed(chunk)
+                             if (value := first_position(payload)) is not None]
+                if not positions:
+                    continue
+                position = positions[-1]
+                was_first = frame_count == 0
+                frame_count += len(positions)
+                with job.lock:
+                    job.metrics["rx"] = frame_count
+                if was_first:
+                    uart.write(frame(0x31,config_payload(dict(slot=0,kp=6,ki=2,kd=.9,load=0))))
+                    uart.write(frame(0x32,control_payload(dict(slot=0,action='MODE',mode='POSITION'))))
+                    uart.write(frame(0x32,control_payload(dict(slot=0,action='ENABLE'))))
+                    job.log(f"收到 279 字节遥测：槽位 0 初始位置 {position:.3f} rad")
+                elif abs(position - goals[reached]) <= 0.015:
+                    job.log(f"目标 {goals[reached]:+.2f} rad，回传 {position:+.3f} rad")
+                    reached += 1
+                else:
+                    continue
+                if reached < len(goals):
+                    command = mit_position_frame(goals[reached], reached)
+                    if uart.write(command) != len(command):
+                        raise RuntimeError("MIT 指令串口写入不完整。")
+                    with job.lock:
+                        job.metrics["tx"] += 1
+                    job.log(f"已发送 MIT 指令：槽位 0，目标 {goals[reached]:+.2f} rad")
+                    deadline = time.monotonic() + 3
+
+            uart.write(frame(0x32,control_payload(dict(slot=0,action='DISABLE'))))
+
+        passed = reached == len(goals)
+        message = "实体 MCU 双向验证通过" if passed else "超时：未确认两个位置目标的回传"
+        job.log(f"{message}。有效遥测 {frame_count} 帧，载荷 CRC 错误 {decoder.bad_payload}。")
+        job.log("原始串口数据：" + str(path))
+        return {"pass": passed, "message": message, "valid_frames": frame_count,
+                "targets_confirmed": reached, "last_position": position,
+                "payload_crc_errors": decoder.bad_payload}
+
+    def _do_uart279(self, job):
+        from uart279_protocol import PATTERN, Uart279Decoder
+
+        decoder = Uart279Decoder()
+        verified = mismatched = 0
+        path = LOGS / ("uart279_" + job.id + ".bin")
+        with self._serial(job, job.profile["board_baud"]) as uart, path.open("wb") as raw:
+            with job.lock:
+                job.files.append(path.name)
+            job.phase_set("正在接收 TinyFrame（10 秒），如无数据可按开发板 RESET。")
+            deadline = time.monotonic() + 10
+            next_report = time.monotonic() + 1
+            while time.monotonic() < deadline:
+                job.checkpoint()
+                chunk = uart.read(min(4096, uart.in_waiting or 1))
+                raw.write(chunk)
+                for ident, payload in decoder.feed(chunk):
+                    if payload == PATTERN:
+                        verified += 1
+                        if verified == 1:
+                            job.log(f"首帧通过：ID=0x{ident:04X}，载荷 279 字节，起始 {payload[:12].hex(' ').upper()}")
+                    else:
+                        mismatched += 1
+                with job.lock:
+                    job.metrics["rx"] = verified
+                if time.monotonic() >= next_report:
+                    job.log(f"有效 {verified} 帧｜帧头拒绝 {decoder.bad_header}｜载荷 CRC 错 {decoder.bad_payload}｜内容不符 {mismatched}")
+                    next_report += 1
+        # Opening a live UART may start in the middle of a frame. The first
+        # synchronization scan is reflected in the header rejection count.
+        passed = verified >= 10 and mismatched == 0 and decoder.bad_payload == 0
+        message = "UART 收发通过" if passed else "UART 收发未通过"
+        job.log(f"{message}：有效 {verified} 帧｜帧头拒绝 {decoder.bad_header}｜载荷 CRC 错 {decoder.bad_payload}｜内容不符 {mismatched}")
+        job.log("原始串口数据：" + str(path))
+        return {"pass": passed, "message": message, "valid_frames": verified,
+                "header_rejected": decoder.bad_header, "payload_crc_errors": decoder.bad_payload,
+                "pattern_mismatches": mismatched}
 
     def fsm_command(self, job, command):
         if command not in {"ZERO", "DAMP", "DEBUG", "RESET", "VERIFY", "DISCONNECT"}:
