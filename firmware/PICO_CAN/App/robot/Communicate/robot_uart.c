@@ -1,5 +1,8 @@
 #include "Communicate/robot_uart.h"
 #include "usart.h"
+#if defined(PICO_ROBOT14)
+#include "Communicate/host_uart.h"
+#endif
 #include <string.h>
 #define RX_COUNT 512U
 #define TX_COUNT 16U
@@ -42,6 +45,9 @@ void HAL_UART_RxCpltCallback(UART_HandleTypeDef *h) {
     broken = true;
 }
 void HAL_UART_ErrorCallback(UART_HandleTypeDef *h) {
+#if defined(PICO_ROBOT14)
+  if (h == &huart1) HostUart_OnError();
+#endif
   if (h == &hlpuart1)
     broken = true;
 }

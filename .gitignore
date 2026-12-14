@@ -1,32 +1,14 @@
-**/__pycache__/
+__pycache__/
 *.py[cod]
-
-# Keep the supplied flash images, while regenerating machine-specific build caches.
-firmware/PICO_CAN/build/*
-!firmware/PICO_CAN/build/Loopback/
-!firmware/PICO_CAN/build/External/
-firmware/PICO_CAN/build/Loopback/*
-firmware/PICO_CAN/build/External/*
-!firmware/PICO_CAN/build/Loopback/PICO_CAN.elf
-!firmware/PICO_CAN/build/Loopback/PICO_CAN.hex
-!firmware/PICO_CAN/build/Loopback/PICO_CAN.bin
-!firmware/PICO_CAN/build/External/PICO_CAN.elf
-!firmware/PICO_CAN/build/External/PICO_CAN.hex
-!firmware/PICO_CAN/build/External/PICO_CAN.bin
-
-# Local cleanup backups and intermediate experiments, not publication artifacts.
-/archives/logs-obsolete-20261103/
-/archives/logs-pre-cleanup-20261103.tar.gz
-/archives/local-only-*/
-
-# Local editor/runtime state; never ignore canonical *.log / *.jsonl evidence globally.
-/.agents/
-/.codex/
-.DS_Store
-
-# Workbench-generated local UI state / temporary sessions (not archived evidence).
-/tools/pico_workbench/ui/state/
+.pytest_cache/
+/firmware/PICO_CAN/build/
+/firmware/PICO_CAN/logs/
+/logs/
+/archives/
 /tools/pico_workbench/logs/
 /tools/pico_workbench/outputs/
 /dist/
 /host-tests/
+/.agents/
+/.codex/
+.DS_Store

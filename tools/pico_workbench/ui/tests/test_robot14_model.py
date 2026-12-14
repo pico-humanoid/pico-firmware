@@ -30,6 +30,11 @@ def state(latched=0):
     return (r.STATE, 100, 123, r.STATE_DATA.pack(100,latched,0,*([0]*22)))
 
 
+def fsm(mode=r.STANDBY, dest=None, stopped=False):
+    dest = mode if dest is None else dest
+    return (r.FSM, 100, 123, r.FSM_DATA.pack(mode,dest,int(mode!=dest),0,127,127,stopped))
+
+
 def accepted(core, kind, mid, now):
     seq = next(s for s,req in core.pending.items() if req[:2]==(kind,mid))
     core.receive((r.ACK,seq,123,bytes((kind,0,mid))),now)
@@ -81,7 +86,7 @@ class CodecTests(unittest.TestCase):
             exe=str(Path(d)/'wire')
             subprocess.run(['cc','-std=c11','-Wall','-Wextra','-Werror','-Wpedantic',
                 '-I'+str(app),'-I'+str(app/'robot'), str(root/'firmware/PICO_CAN/tests/test_robot_link.c'),
-                str(app/'robot/Communicate/robot_link.c'),str(app/'robot/Modules/motor_network.c'),
+                str(app/'board_fsm.c'),str(app/'robot/Communicate/robot_link.c'),str(app/'robot/Modules/motor_network.c'),
                 str(app/'robot/Peripheral/rs_motor.c'),'-lm','-o',exe],check=True,capture_output=True)
             lines=subprocess.check_output([exe,'--wire'],text=True).splitlines()
         core=r.Controller(0,nonce=777)
@@ -89,6 +94,9 @@ class CodecTests(unittest.TestCase):
             frames=r.Parser().feed(bytes.fromhex(line),0)
             self.assertEqual(len(frames),1)
             core.receive(frames[0],0)
+        state = next(value for kind, value in core.events if kind == 'fsm')
+        self.assertEqual(state, dict(state='ZERO_TORQUE', target='ZERO_TORQUE', pending=False,
+                                     fault=0, members=0x3fff, acks=0x3fff, stopped=False))
         self.assertEqual(core.nodes[1]['p'],1.25)
         self.assertAlmostEqual(core.nodes[1]['v'],-.1)
         self.assertEqual(core.nodes[1]['v_age'],0)
@@ -144,6 +152,58 @@ class ControllerTests(unittest.TestCase):
         wire=next(p for p in c.outbox if p[3]==r.SET)
         self.assertEqual(r.Parser().feed(wire,0)[0][3],b'\x01\x00'+bytes(10))
         with self.assertRaises(ValueError):c.apply(1,[0,0,0,0,0],.02)
+
+    def test_damping_renews_before_fsm_and_zero_supersedes(self):
+        c = self.c
+        c.receive(state(), 0)
+        c.receive(fsm(), 0)
+        c.request_mode(r.DAMPING, 0)
+        seq = c.seq
+        c.receive((r.ACK,seq,123,bytes((r.MODE,0,r.DAMPING))), .01)
+        for t in (.01, .05, .09):
+            c.step(t)
+        self.assertEqual(self.kinds().count(r.KEEP_DAMPING), 3)
+        self.assertNotIn(r.SET, self.kinds())
+        with self.assertRaises(ValueError): c.enable(1, 10, .1)
+        c.request_mode(r.STANDBY, .1)
+        c.receive((r.ACK,seq,123,bytes((r.MODE,0,r.DAMPING))), .11)
+        c.receive((r.ACK,c.seq,123,bytes((r.MODE,0,r.STANDBY))), .12)
+        c.receive(fsm(), .13)
+        self.assertTrue(c.owns)  # Boot standby is not an explicit disarm confirmation.
+        c.receive(fsm(stopped=True), .14)
+        self.assertFalse(c.owns)
+        c.step(.15)
+        self.assertNotIn(r.KEEP_DAMPING,self.kinds())
+
+    def test_zero_retires_debug_commands_and_late_enable(self):
+        c = self.c
+        c.receive(state(), 0); c.receive(fsm(r.DEBUG), 0)
+        self.arm(); c.enable(2,10,0); seq = c.seq
+        c.step(.01)
+        with self.assertRaises(ValueError): c.request_mode(r.DAMPING,.02)
+        c.request_mode(r.STANDBY,.03)
+        c.receive((r.ACK,seq,123,bytes((r.ENABLE,0,2))), .04)
+        c.step(.04)
+        self.assertFalse(c.targets)
+        self.assertEqual(self.kinds(), [r.MODE])
+
+    def test_external_damping_remains_read_only(self):
+        c = self.c
+        c.receive(state(), 0); c.receive(fsm(r.DAMPING), 0); c.step(0)
+        self.assertFalse(c.owns)
+        self.assertEqual(self.kinds(), [r.PING])
+        with self.assertRaises(ValueError): c.request_mode(r.DAMPING,0)
+        with self.assertRaises(ValueError): c.enable(1,10,0)
+
+    def test_stale_or_missing_mode_telemetry(self):
+        c = self.c
+        c.receive(state(), 0)
+        with self.assertRaises(ValueError): c.request_mode(r.DEBUG, 0)
+        c.receive(fsm(), 0); c.request_mode(r.DEBUG, 0)
+        c.receive((r.ACK,c.seq,123,bytes((r.MODE,0,r.DEBUG))), .01)
+        c.ui_ms = .51; c.receive(state(), .51); c.step(.51)
+        self.assertTrue(c.latched)
+        self.assertIn(r.STOP, self.kinds())
 
     def test_apply_caps_and_error_effort(self):
         self.arm();c=self.c;c.apply(1,[.1,0,0,1,0],.01)
@@ -225,6 +285,7 @@ class FakeSerial:
         self.parser=r.Parser();self.rx=bytearray();self.writes=[];self.latched=False
         self.phases={i:0 for i in range(1,15)};self.targets={i:r.ZERO for i in range(1,15)}
         self.closed=False;self.online=False;self.last=0;self.fail=False
+        self.mode=r.STANDBY
 
     def reply(self, frame):self.rx.extend(r.packet(*frame))
 
@@ -238,6 +299,9 @@ class FakeSerial:
             elif kind==r.ENABLE:
                 self.phases[data[0]]=11
                 self.reply((r.ACK,seq,123,bytes((kind,0,data[0]))))
+            elif kind==r.MODE:
+                self.mode=data[0]
+                self.reply((r.ACK,seq,123,bytes((kind,0,self.mode))))
             elif kind==r.DISABLE:
                 self.phases[data[0]]=0
                 self.reply((r.ACK,seq,123,bytes((kind,0,data[0]))))
@@ -252,7 +316,7 @@ class FakeSerial:
         now=time.monotonic()
         if self.online and now-self.last>.035:
             for mid in range(1,15):self.reply(node(mid,self.phases[mid],stamp=int(now*1000)&0xffffffff))
-            self.reply(state(int(self.latched)));self.last=now
+            self.reply(state(int(self.latched)));self.reply(fsm(self.mode));self.last=now
         data=bytes(self.rx[:size]);del self.rx[:size];return data
 
     def close(self):self.closed=True
@@ -322,6 +386,15 @@ class WorkerTests(unittest.TestCase):
         self.enable();self.w.close();self.w.thread.join(2)
         self.assertTrue(any(k==r.STOP for k,d in self.fake.writes))
         self.assertTrue(self.fake.closed)
+
+    def test_damping_confirmation_and_disconnect(self):
+        self.wait_for(lambda: any(k=='fsm' for k,v in self.events))
+        self.w.submit('mode',r.DAMPING)
+        self.wait_for(lambda: ('message','板端已确认整组阻尼。') in self.events)
+        self.assertIn((r.KEEP_DAMPING,b''),self.fake.writes)
+        self.w.close();self.w.thread.join(2)
+        index=self.fake.writes.index((r.STOP,b''))
+        self.assertNotIn((r.KEEP_DAMPING,b''),self.fake.writes[index:])
 
     def test_write_failure_exits_and_reports(self):
         self.enable();self.fake.fail=True

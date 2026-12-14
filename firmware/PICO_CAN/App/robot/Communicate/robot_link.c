@@ -51,7 +51,8 @@ void RobotLink_Init(RobotLink *l, const uint8_t uid[12], uint32_t seed) {
 void RobotLink_TransportFault(RobotLink *l, MotorNetwork *n, uint32_t now) {
   l->bad_frames++;
   l->used = 0;
-  if (l->controlled && driving(n))
+  if ((l->controlled && driving(n)) ||
+      (n->fsm.target == BOARD_FSM_DAMPING && n->mode_source == MODE_LINK))
     MotorNetwork_StopAllCode(n, now, MOTOR_STOP_TRANSPORT, 0);
 }
 enum {
@@ -168,7 +169,7 @@ static void process(RobotLink *l, MotorNetwork *n, uint32_t now,
   } else if (type == R14_HELLO && !len && token) {
     if (!l->session || token != l->host_nonce) {
       /* A new client must never inherit a running controller. */
-      if (driving(n))
+      if (!n->host_controlled && driving(n))
         MotorNetwork_StopAllCode(n, now, MOTOR_STOP_NEW_SESSION, 0);
       l->seed = l->seed * 1664525U + 1013904223U + now + token;
       l->token = l->seed ? l->seed : 1;
@@ -205,6 +206,10 @@ static void process(RobotLink *l, MotorNetwork *n, uint32_t now,
     } else if (type == R14_SELECT && len == 1 && p[0] >= 1 && p[0] <= 14) {
       l->selected = p[0];
       ok = true;
+    } else if (type == R14_MODE && len == 1) {
+      ok = MotorNetwork_RequestMode(n, (BoardFsmMode)p[0], MODE_LINK, now);
+    } else if (type == R14_KEEP_DAMPING && !len) {
+      ok = MotorNetwork_KeepDamping(n, MODE_LINK, now);
     } else if (type == R14_SET) {
       if (len < 2 || (u16(p) & ~l->controlled))
         set_fail(SET_REASON_MASK, 0, 0, 0, 0);
@@ -221,7 +226,7 @@ static void process(RobotLink *l, MotorNetwork *n, uint32_t now,
   }
   if (!ok)
     l->rejected++;
-  if (type != R14_PING && type != R14_SELECT && (type != R14_SET || !ok)) {
+  if (type != R14_PING && type != R14_SELECT && (type != R14_KEEP_DAMPING || !ok) && (type != R14_SET || !ok)) {
     uint8_t ack[3] = {type, ok ? 0 : 1, len == 1 ? p[0] : 0};
     (void)emit(l, R14_ACK, seq, ack, 3, write, ctx);
   }
@@ -331,6 +336,12 @@ void RobotLink_Step(RobotLink *l, MotorNetwork *n, const RobotLinkHealth *h,
     l->next_selected = now + 40;
   }
   if (due(now, l->next_state)) {
+    uint8_t mode[9] = {(uint8_t)n->fsm.state, (uint8_t)n->fsm.target,
+                       n->fsm.pending, (uint8_t)n->fsm.fault};
+    w16(mode + 4, n->fsm.required);
+    w16(mode + 6, n->fsm.acks);
+    mode[8] = n->disarm_confirmed;
+    (void)emit(l, R14_FSM, now, mode, sizeof(mode), write, ctx);
     uint8_t b[95];
     w32(b, now);
     b[4] = n->fault_latched;

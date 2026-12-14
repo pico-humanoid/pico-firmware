@@ -63,17 +63,10 @@ void MX_FDCAN1_Init(void)
 #if defined(PICO_ROBOT14)
   hfdcan1.Init.Mode = FDCAN_MODE_NORMAL;
   hfdcan1.Init.AutoRetransmission = ENABLE;
-#if PICO_ROBOT_SWAP_CAN12
-  /* Diagnostic: FDCAN1 carries the 1 Mbps motor bus. */
-  hfdcan1.Init.NominalPrescaler = 5;
-  hfdcan1.Init.StdFiltersNbr = 0;
-  hfdcan1.Init.ExtFiltersNbr = 1;
-#else
   /* FDCAN1 carries the 500 kbps BMS/power bus. */
   hfdcan1.Init.NominalPrescaler = 10;
   hfdcan1.Init.StdFiltersNbr = 1;
   hfdcan1.Init.ExtFiltersNbr = 1;
-#endif
   hfdcan1.Init.NominalSyncJumpWidth = 2;
   hfdcan1.Init.NominalTimeSeg1 = 13;
   hfdcan1.Init.NominalTimeSeg2 = 2;
@@ -112,17 +105,10 @@ void MX_FDCAN2_Init(void)
 #if defined(PICO_ROBOT14)
   hfdcan2.Init.Mode = FDCAN_MODE_NORMAL;
   hfdcan2.Init.AutoRetransmission = ENABLE;
-#if PICO_ROBOT_SWAP_CAN12
-  /* Diagnostic: FDCAN2 carries the 500 kbps BMS/power bus. */
-  hfdcan2.Init.NominalPrescaler = 10;
-  hfdcan2.Init.StdFiltersNbr = 1;
-  hfdcan2.Init.ExtFiltersNbr = 1;
-#else
   /* FDCAN2 carries the 1 Mbps motor bus. */
   hfdcan2.Init.NominalPrescaler = 5;
   hfdcan2.Init.StdFiltersNbr = 0;
   hfdcan2.Init.ExtFiltersNbr = 1;
-#endif
   hfdcan2.Init.NominalSyncJumpWidth = 2;
   hfdcan2.Init.NominalTimeSeg1 = 13;
   hfdcan2.Init.NominalTimeSeg2 = 2;

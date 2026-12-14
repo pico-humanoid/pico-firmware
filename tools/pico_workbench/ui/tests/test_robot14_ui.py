@@ -1,11 +1,12 @@
 import time
+import queue
 import tkinter as tk
 from unittest.mock import Mock, patch
 import unittest
 
 import robot14_model as model
 from robot14_tuning import Robot14Panel
-from test_robot14_model import node, state
+from test_robot14_model import fsm, node, state
 
 
 class Robot14UiTests(unittest.TestCase):
@@ -29,8 +30,40 @@ class Robot14UiTests(unittest.TestCase):
             self.assertEqual(values[:3],(str(mid),f'CAN{bus}',model_name))
         self.assertIsNone(p.worker)
         self.assertFalse(p.operator.get())
-        for button in (p.enable_button,p.enable_all_button,p.apply_button,p.disable_button,p.stop_button):
+        for button in (p.enable_button,p.enable_all_button,p.apply_button,p.disable_button,p.stop_button,*p.mode_buttons.values()):
             self.assertEqual(str(button['state']),'disabled')
+
+    def test_group_buttons_follow_board_and_confirm_damping(self):
+        p = self.panel
+        p.worker = Mock(events=queue.Queue()); p.connected = True
+        c = model.Controller(0); c.token = 123
+        def publish(frame):
+            c.receive(frame, time.monotonic())
+            for kind, value in c.events: p.event(kind, value)
+            c.events.clear()
+        def refresh():
+            p.window.after_cancel(p.timer)
+            p.poll()
+        publish(state()); refresh()
+        self.assertTrue(p.mode_buttons[model.DAMPING].instate(['disabled']))
+        publish(fsm()); refresh()
+        with patch('robot14_tuning.messagebox.showwarning') as warn:
+            p.mode_buttons[model.DAMPING].invoke(); warn.assert_called_once()
+        p.operator.set(True)
+        with patch('robot14_tuning.messagebox.askyesno',return_value=False):
+            p.mode_buttons[model.DAMPING].invoke()
+        p.worker.submit.assert_not_called()
+        with patch('robot14_tuning.messagebox.askyesno',return_value=True):
+            p.mode_buttons[model.DAMPING].invoke()
+        p.worker.submit.assert_called_once_with('mode',model.DAMPING)
+        self.assertIn('ZERO_TORQUE',p.fsm_text.get())
+        p.event('mode_request',model.DAMPING); publish(fsm(model.STANDBY,model.DAMPING)); refresh()
+        self.assertTrue(p.mode_buttons[model.DEBUG].instate(['disabled']))
+        p.mode_buttons[model.STANDBY].invoke()
+        p.worker.submit.assert_called_with('mode',model.STANDBY)
+        p.fsm_received -= 1; refresh()
+        self.assertTrue(all(b.instate(['disabled']) for b in p.mode_buttons.values()))
+        self.assertIn('过期',p.fsm_text.get())
 
     def test_edit_and_selection_do_not_apply(self):
         p=self.panel;p.worker=Mock();p.connected=True
@@ -97,20 +130,32 @@ class Robot14UiTests(unittest.TestCase):
         p=self.panel;p.event('error','固件不匹配');p.event('closed','已关闭')
         self.assertIn('固件不匹配',p.status.get())
 
-    def test_old_window_frontdoor_and_desktop_route(self):
-        from native import Desktop
-        with patch.object(self.root,'after',return_value=None):
-            d=Desktop(self.root)
-        d.refresh_profiles('Robot14')
-        p=d.open_motor_enable('tuning');p.window.withdraw()
-        self.assertIsInstance(p,Robot14Panel);self.assertIsNone(p.worker)
-        p.destroy()
-        from motor_tuning import TuningPanel
-        old=TuningPanel(self.root);old.window.withdraw()
-        old.open_robot14()
-        child=old.robot14_panel;child.window.withdraw()
-        self.assertIsInstance(child,Robot14Panel)
-        child.destroy();old.destroy()
+    def test_build_only_selected_preset(self):
+        panel = self.panel
+        self.assertEqual(set(panel.preset['values']), {'Robot14-FSM7', 'Robot14-FSM14', 'RcBench'})
+        with patch('robot14_tuning.subprocess.run') as run:
+            for name in panel.preset['values']:
+                panel.preset.set(name)
+                panel.build()
+                panel.build_thread.join(timeout=3)
+                self.assertFalse(panel.build_thread.is_alive())
+                self.assertEqual([call.args[0] for call in run.call_args_list], [
+                    ['cmake', '--preset', name], ['cmake', '--build', '--preset', name, '--parallel', '4']])
+                self.assertIsNone(panel.worker)
+                run.reset_mock()
+                panel.event('build_done', None)
+
+    def test_refresh_prefers_board_and_clears_missing_port(self):
+        import robot14_tuning as ui
+        self.portpatch.stop()
+        with patch.object(ui, 'comports', return_value=[
+                Mock(device='A', description='other', vid=None),
+                Mock(device='B', description='ST-LINK', vid=0x0483)]) as scan:
+            self.panel.refresh()
+            self.assertEqual(self.panel.port.current(), 1)
+            scan.return_value = []
+            self.panel.refresh()
+            self.assertEqual(self.panel.port.get(), '')
 
 
 if __name__=='__main__':unittest.main()

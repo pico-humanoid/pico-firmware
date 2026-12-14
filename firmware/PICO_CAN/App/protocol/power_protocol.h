@@ -28,7 +28,9 @@ typedef struct {
     uint32_t can_baud_code;
     PowerParameter parameters[POWER_PARAMETER_COUNT];
     bool reported_id_mismatch; /* Parameter 0x6006 differs from actual reply source. */
-    /* Type03 ID contains contradictory current-field descriptions: never decode it. */
+    /* Valid only on boards confirmed to report centiamps in the low 16 ID bits. */
+    bool total_current_valid;
+    uint32_t total_current_ma;
 } PowerState;
 
 bool Power_BuildQuery(uint8_t device_id, uint8_t query_index, CanFrame *frame);

@@ -16,13 +16,18 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
-HELLO, ENABLE, SET, PING, STOP, DISABLE, SELECT = range(1, 8)
-INFO, ACK, STATE, NODE = 0x81, 0x82, 0x90, 0x91
+HELLO, ENABLE, SET, PING, STOP, DISABLE, SELECT, MODE, KEEP_DAMPING = range(1, 10)
+INFO, ACK, STATE, NODE, FSM = 0x81, 0x82, 0x90, 0x91, 0x92
 SIGNATURE = 0x14A20C02
 HEADER = struct.Struct('<2sBBHII')
 INFO_DATA = struct.Struct('<I12sIIHH')
 NODE_DATA = struct.Struct('<8Biiih5hHHIIH')
 STATE_DATA = struct.Struct('<IBH7I15I')
+FSM_DATA = struct.Struct('<4B2HB')
+STANDBY, DAMPING, DEBUG = 1, 2, 3
+FSM_NAMES = ('SELF_CHECK', 'ZERO_TORQUE', 'DAMPING', 'DEBUG_RESERVED', 'FAULT_LOCKED')
+MODE_LABELS = {STANDBY: '零力矩待机', DAMPING: '整组阻尼', DEBUG: '逐台调试'}
+FSM_FRESH = .5
 PHASES = ('IDLE', 'STOP_WAIT', 'MODE_WRITE', 'MODE_QUERY', 'MODE_WAIT',
           'WD_WRITE', 'WD_QUERY', 'WD_WAIT', 'ZERO', 'ENABLE', 'ENABLE_WAIT', 'ACTIVE', 'FAULT')
 ZERO = (0, 0, 0, 0, 0)
@@ -126,6 +131,28 @@ def fresh(node, now, active=False):
     return node['flags'] & 3 == 3 and node['p_age'] + (now-node['received'])*1000 <= 300 and node['v_age'] + (now-node['received'])*1000 <= 300
 
 
+def mode_allowed(fsm, mode, requested):
+    if mode not in MODE_LABELS or not fsm or fsm['state'] in ('SELF_CHECK', 'FAULT_LOCKED'):
+        return False
+    if mode == STANDBY:
+        return requested != STANDBY  # Explicit disarm also works in boot standby.
+    return not requested and not fsm['pending'] and fsm['state'] != FSM_NAMES[mode]
+
+
+def manual_allowed(fsm, requested):
+    return not requested and (fsm is None or (not fsm['pending'] and
+                              fsm['state'] in ('ZERO_TORQUE', 'DEBUG_RESERVED')))
+
+
+@dataclass
+class ModeRequest:
+    mode: int
+    seq: int
+    sent: float
+    must_stop_on_rejection: bool
+    accepted: bool = False
+
+
 class Controller:
     """Deterministic serial-owner state machine; caller must use only one thread."""
     def __init__(self, now, nonce=None):
@@ -143,10 +170,14 @@ class Controller:
         self.events = []
         self.latched = False
         self.info = None
+        self.fsm = self.mode_request = None
+        self.fsm_rx = self.health_rx = float('-inf')
+        self.damping = False
+        self.next_keep = now
 
     @property
     def owns(self):
-        return bool(self.targets or self.pending or self.stopping)
+        return bool(self.targets or self.pending or self.stopping or self.mode_request or self.damping)
 
     def send(self, kind, data=b'', track=None, now=0):
         self.seq = (self.seq + 1) & 0xffffffff or 1
@@ -155,18 +186,43 @@ class Controller:
             self.pending[self.seq] = (kind, track, now)
         return self.seq
 
-    def stop(self, reason):
-        # Remove unsent ordinary packets as well as pending UI targets.
-        self.outbox.clear()
+    def clear_controls(self):
         self.targets.clear()
         self.pending.clear()
         self.deadlines.clear()
         self.stopping.clear()
+        self.mode_request = None
+        self.damping = False
+        self.outbox.clear()
+
+    def stop(self, reason):
+        self.clear_controls()
         self.latched = True
         self.send(STOP)
+        self.events.append(('mode_request', None))
         self.events.append(('message', reason + '；已请求全部锁存停机，等待板端确认。'))
 
+    def request_mode(self, mode, now):
+        requested = self.mode_request.mode if self.mode_request else None
+        if (not self.token or self.latched or now-self.fsm_rx > FSM_FRESH or
+                now-self.health_rx > .5 or not mode_allowed(self.fsm, mode, requested)):
+            raise ValueError('当前整机状态或遥测不允许此模式切换')
+        if mode != STANDBY and (self.targets or self.pending or self.stopping):
+            raise ValueError('逐台调试仍在进行，请先点击零力矩待机并等待整组失能确认')
+        must_stop = self.owns or mode == STANDBY
+        self.clear_controls()  # No old SET, ENABLE or KEEP may follow the new MODE.
+        seq = self.send(MODE, bytes([mode]))
+        self.mode_request = ModeRequest(mode, seq, now, must_stop)
+        self.events.append(('mode_request', mode))
+        self.events.append(('message', f'已请求{MODE_LABELS[mode]}，等待板端受理。'))
+
+    def check_manual(self, now):
+        if (self.damping or not manual_allowed(self.fsm, self.mode_request) or
+                (self.fsm and now-self.fsm_rx > FSM_FRESH)):
+            raise ValueError('整机模式不允许逐台调试，请检查板端模式和切换进度')
+
     def enable(self, motor_id, duration, now):
+        self.check_manual(now)
         topology(motor_id)
         n = self.nodes.get(motor_id)
         if not self.token or self.latched or not fresh(n, now) or n['phase'] != 'IDLE' or abs(n['v']) > .1:
@@ -196,6 +252,7 @@ class Controller:
         return queued, skipped
 
     def apply(self, motor_id, values, now):
+        self.check_manual(now)
         values = target(values)
         n = self.nodes.get(motor_id)
         if self.latched or motor_id not in self.targets or not fresh(n, now, active=True):
@@ -208,6 +265,7 @@ class Controller:
         self.events.append(('message', f'ID{motor_id} 已提交新目标；以表格中的板端目标回显为准。'))
 
     def disable(self, motor_id, now):
+        self.check_manual(now)
         # A pending ENABLE may already be executing. Uncertain ownership -> stop all.
         if any(mid == motor_id for _, mid, _ in self.pending.values()):
             self.stop('使能 / 停机请求尚未确认时操作停止')
@@ -242,6 +300,30 @@ class Controller:
             if n['phase'] == 'IDLE':
                 self.stopping.pop(n['id'], None)
             self.events.append(('node', n.copy()))
+        elif kind == FSM:
+            if len(data) != FSM_DATA.size:
+                raise ValueError('Robot14 FSM 长度不匹配')
+            state, destination, pending, fault, members, acks, stopped = FSM_DATA.unpack(data)
+            if state >= len(FSM_NAMES) or destination >= len(FSM_NAMES):
+                raise ValueError('整机状态码无效')
+            self.fsm_rx = now
+            self.fsm = dict(state=FSM_NAMES[state], target=FSM_NAMES[destination], pending=bool(pending),
+                            fault=fault, members=members, acks=acks, stopped=bool(stopped))
+            self.events.append(('fsm', self.fsm))
+            req = self.mode_request
+            if state == 4 and not self.latched:
+                if self.owns:
+                    self.stop('板端整机故障锁存')
+                else:
+                    self.latched = True
+            elif req and req.accepted and not pending and state == destination == req.mode and (state != STANDBY or stopped):
+                self.mode_request = None
+                self.events.append(('mode_request', None))
+                self.events.append(('message', f'板端已确认{MODE_LABELS[state]}。'))
+            elif self.damping and not req and destination != DAMPING:
+                # Another control source left damping. Do not renew its new mode.
+                self.damping = False
+                self.events.append(('message', '板端已退出阻尼，本窗口停止续约。'))
         elif kind == STATE:
             if len(data) != STATE_DATA.size:
                 raise ValueError('Robot14 STATE 长度不匹配')
@@ -251,16 +333,37 @@ class Controller:
                           bms_mv=a[8], power_mv=a[9], can=(a[10:15], a[15:20], a[20:25]))
             if health['latched']:
                 self.latched = True
-                self.targets.clear()
-                self.pending.clear()
-                self.stopping.clear()
-                self.deadlines.clear()
-                self.outbox.clear()
+                if self.mode_request:
+                    self.events.append(('mode_request', None))
+                self.clear_controls()
+            self.health_rx = now
             self.events.append(('state', health))
         elif kind == ACK:
             if len(data) != 3:
                 raise ValueError('Robot14 ACK 长度不匹配')
             cmd, rejected, motor_id = data
+            if cmd in (MODE, KEEP_DAMPING):
+                self.last_rx = now
+                req = self.mode_request
+                if cmd == KEEP_DAMPING:
+                    if rejected and self.damping:
+                        self.stop('板端拒绝阻尼续约')
+                elif req and req.seq == stamp:  # Ignore superseded MODE replies.
+                    if req.mode != motor_id:
+                        raise ValueError('板端模式应答与请求不匹配')
+                    if rejected:
+                        if req.must_stop_on_rejection:
+                            self.stop(f'板端拒绝{MODE_LABELS[req.mode]}')
+                        else:
+                            self.mode_request = None
+                            self.events.append(('mode_request', None))
+                            self.events.append(('message', f'板端拒绝{MODE_LABELS[req.mode]}，请检查成员状态。'))
+                    else:
+                        req.accepted = True
+                        self.damping = req.mode == DAMPING
+                        self.next_keep = now
+                        self.events.append(('message', f'板端已受理{MODE_LABELS[req.mode]}，等待成员反馈。'))
+                return
             req = self.pending.pop(stamp, None)
             if req and req[:2] != (cmd, motor_id):
                 raise ValueError('Robot14 应答与请求不匹配')
@@ -285,6 +388,13 @@ class Controller:
             self.stop('界面心跳超时')
         if self.owns and now-self.last_rx > .5:
             self.stop('板端遥测超时')
+        if self.owns and self.fsm and now-self.fsm_rx > FSM_FRESH:
+            self.stop('整机状态遥测超时')
+        if (self.mode_request or self.damping) and now-self.health_rx > .5:
+            self.stop('整机健康遥测超时')
+        req = self.mode_request
+        if req and now-req.sent > (1.3 if req.accepted else .3):
+            self.stop('整机模式切换确认超时' if req.accepted else '整机模式 ACK 超时')
         if any(now-sent > .3 for _, _, sent in self.pending.values()):
             self.stop('控制请求 ACK 超时')
         if any(now-sent > .65 for sent in self.stopping.values()):
@@ -302,6 +412,9 @@ class Controller:
         if now >= self.next_ping:
             self.send(PING)
             self.next_ping = now + .04
+        if self.damping and now >= self.next_keep:
+            self.send(KEEP_DAMPING)
+            self.next_keep = now + .03
         if self.targets and not self.latched and now >= self.next_set:
             self.send(SET, batch(self.targets))
             self.next_set = now + .02
@@ -399,6 +512,7 @@ class Worker:
                                     for mid, why in skipped:
                                         core.events.append(('message', f'ID{mid} 未入队：{why}'))
                                 elif a.name == 'apply': core.apply(*a.args, now)
+                                elif a.name == 'mode': core.request_mode(*a.args, now)
                                 elif a.name == 'disable': core.disable(*a.args, now)
                                 elif a.name == 'select' and core.token: core.send(SELECT, bytes([a.args[0]]))
                             except (ValueError, TypeError) as exc:

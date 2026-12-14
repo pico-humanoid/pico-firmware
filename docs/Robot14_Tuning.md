@@ -1,6 +1,6 @@
 # Robot14 整机可视化调参（Ubuntu 22.04）
 
-日期：2026-11-16。**本次只完成软件、构建和模拟验证，没有烧录、复位或带电机测试。**
+更新于 2026-12-04。**当前验证范围为软件、构建和模拟测试，实机操作待验证。**
 
 ## 1. 打开窗口
 
@@ -13,25 +13,11 @@ bash tools/pico_workbench/ui/start.sh --robot14
 
 也可用 VSCode → 终端 → 运行任务 → **Robot14: Visual tuning (read-only connect)**。
 
-工作台入口：
+## 2. 选择固件
 
-- “实验中心” → **14电机整机可视化调参**。
-- 当前工程选 **14电机整机 · CAN2/3 + CAN1双设备** 后，点击“采集开发板日志”，会转到专用二进制监视窗口，不再按旧 CSV 串口日志处理。
-- 原“交互跟踪示波器”窗口新增 **14电机整机调参 →**。先结束旧窗口连接与编译/烧录任务，再进入；不能同时抢占串口。
+在窗口右上角选择 `Robot14-FSM7` 或 `Robot14-FSM14`，点击“仅编译”。产物位于 `firmware/PICO_CAN/build/<预设名>/`。选择框只影响构建，不切换当前连接的固件。`RcBench` 仅支持文本串口观测。
 
-源码运行使用现有 Python 3.10 + Tk 与仓库中的 pyserial，无需浏览器、服务器、matplotlib 或额外 pip 安装。冻结便携包尚未重打包，旧 PICOConsole 二进制不包含新功能；如自行放置过旧二进制，直接运行 `python3 tools/pico_workbench/ui/native.py --robot14` 使用当前源码。
-
-## 2. 必须使用本次新固件
-
-旧 Robot14 只输出 ASCII 汇总，不能接收调参命令；旧单/双机调参固件也不能用于本窗口。请先执行：
-
-```bash
-bash firmware/PICO_CAN/scripts/build.sh Robot14
-```
-
-产物：`firmware/PICO_CAN/build/Linux-Robot14/PICO_CAN.elf`，同目录有 HEX/BIN。也可在新窗口点击 **仅编译 Robot14**，此按钮不烧录、不复位。
-
-**先解除负载、支撑机构并准备独立急停，再由操作者手动烧录本次镜像。** 工作台选中 Robot14 后可使用原有显式烧录入口；不要烧成旧 MotorTuning 镜像。新调参窗口不会自动烧录，不会调用 ST-LINK reset，也不主动脉冲 DTR/RTS。操作系统串口打开时的线路行为仍应在实物上确认。
+**先解除负载、支撑机构并准备独立急停，再由操作者手动烧录对应镜像。**
 
 串口为 LPUART1：PA2 TX / PA3 RX、115200 / 8N1。使用正确的板端串口（通常 ST-LINK 虚拟串口），**不是 USB-CAN 串口**。串口工具不得同时占用该端口。
 
@@ -43,6 +29,16 @@ bash firmware/PICO_CAN/scripts/build.sh Robot14
 - IDLE 位置来自 `0x7019` 累计位置；ACTIVE 位置来自类型2有限范围反馈。**不能拼成连续多圈角度，也不要再次除以25。** 原始来源 flags 和时间保存在 CSV。
 - CAN1 BMS、电源板电池侧电压及有效掩码；CAN1–3 接收、提交发送、bus-off、接收丢帧、发送过期。提交发送计数不是总线实际 ACK 计数。
 - 本轮自动记录在 `tools/pico_workbench/logs/robot14-tuning-时间/`：`nodes.csv`、`wire.bin`（板→主机原始字节）、`commands.jsonl`（主→板命令原始帧）、`session.json`（UID/保护签名/端口）。断开后点“导出本次 CSV”。
+
+### 整机模式切换
+
+在同一窗口连接支持 `0x92` 状态遥测的 Robot14 固件。上电自检通过后进入 `ZERO_TORQUE`。窗口收到新鲜的整机状态和健康遥测后开放模式按钮，无需遥控器。按钮作用于板端配置的整组成员，表格和曲线继续更新。
+
+- **零力矩待机**会撤销本窗口的逐台目标或阻尼续约，请求整组失能。阻尼握手期间也可以点击。等待 `ZERO_TORQUE` 和“整组失能反馈已确认”后，再进行下一项操作。零力矩下机构需要机械支撑。
+- **整组阻尼**要求所有配置成员具备新鲜、静止的 IDLE 读数。勾选硬件安全确认，点击按钮，在弹窗核对成员 ID。板端受理后，窗口约每 30 ms 续约一次，直至退出阻尼。逐台使能时长只适用于下方的逐台操作。若正在逐台控制，请先切回零力矩待机并等待确认。
+- **逐台调试**请求成员停机后进入 `DEBUG_RESERVED`。等板端确认再选择 ID，按下节步骤使能、应用目标并查看反馈。切换到调试本身不会施加编辑框中的目标。
+
+状态栏显示请求是否获板端受理，模式栏显示板端当前状态、目标及已确认成员掩码。自检和故障锁存由固件管理。模式切换中或本窗口维持阻尼时断开连接，会请求全部锁存停机。希望正常结束时，先切换到零力矩待机并等到整组失能反馈已确认，再断开。
 
 ## 4. 逐台使能与调参
 
@@ -77,8 +73,10 @@ bash firmware/PICO_CAN/scripts/build.sh Robot14
 
 纯二进制，不与旧 `# ROBOT14` ASCII 混流。帧头 `R4`，版本1，type，payload长度u16，sequence u32，token u32，payload，CRC16-CCITT（初值FFFF，多项式1021）；多字节字段与CRC均小端。头14字节、尾2字节，payload最大160。
 
-- HELLO=1，ENABLE=2，SET=3，PING=4，STOP=5，DISABLE=6，SELECT=7；INFO=81、ACK=82、STATE=90、NODE=91、DEBUG=8F（后五项十六进制）。
-- DEBUG 是诊断帧，仅在全局停机或批量 SET 被拒时发一次，旧主机可忽略。载荷10字节：kind（1=停机，2=SET拒绝）、原因码、电机ID、phase、反馈年龄u16、命令年龄u16、估算力矩i16（mN·m，仅SET拒绝）。原因码：0 UNKNOWN、1 FEEDBACK_AGE、2 COMMAND_AGE、3 EFFORT、4 HANDSHAKE、5 MOTOR_FAULT、6 SET_REJECT、7 TRANSPORT、8 REQUEST、9 CAN_FATAL、10 NEW_SESSION、11 HOST_LEASE。类型低于 STATE，避免被当作可丢弃遥测。
+- HELLO=1，ENABLE=2，SET=3，PING=4，STOP=5，DISABLE=6，SELECT=7、MODE=8、KEEP_DAMPING=9。板端响应和遥测类型为 `0x81` INFO、`0x82` ACK、`0x8F` DEBUG、`0x90` STATE、`0x91` NODE、`0x92` FSM。
+- MODE 的载荷是一个字节，1 为零力矩待机，2 为阻尼，3 为调试。ACK 成功表示受理。阻尼期间由发起该模式的控制源每隔小于 100 ms 发送空载荷 KEEP_DAMPING，例如 30 ms 一次，成功时静默。重复 MODE 和 PING 均不会延长阻尼租约。
+- FSM 每 200 ms 发布，载荷 9 字节，结构 `<4B2HB`，依次为当前状态、目标、pending、状态机故障码、成员掩码、已确认掩码、显式停机已确认标志。故障码 0/1/2/3 分别表示无状态机故障、本地检查失败、自检超时、切换超时。全局停机的具体原因见 DEBUG。
+- DEBUG 是诊断帧，仅在全局停机或批量 SET 被拒时发一次，旧主机可忽略。载荷10字节：kind（1=停机，2=SET拒绝）、原因码、电机ID、phase、反馈年龄u16、命令年龄u16、估算力矩i16（mN·m，仅SET拒绝）。原因码：0 UNKNOWN、1 FEEDBACK_AGE、2 COMMAND_AGE、3 EFFORT、4 HANDSHAKE、5 MOTOR_FAULT、6 SET_REJECT、7 TRANSPORT、8 REQUEST、9 CAN_FATAL、10 NEW_SESSION、11 HOST_LEASE、12 FSM_TIMEOUT。类型低于 STATE，避免被当作可丢弃遥测。
 - HELLO携带非零主机nonce，INFO返回该nonce、12字节UID、160000000、保护签名 `0x14A20C02`、命令租约100、看门狗200。普通命令须匹配返回token且序号严格递增；STOP无须会话也被接受。token/CRC不是安全认证或加密。
 - ENABLE/DISABLE/SELECT载荷为单字节ID。SET为u16位掩码，按ID升序各5个i16（p/v/τ/Kp/Kd，均乘1000），14台共142字节。校验整批后才提交；只允许本会话已请求使能的节点；握手中仅允许全零元组。正常SET/PING不逐帧ACK，失败SET和控制请求有ACK。
 - NODE载荷46字节，Python结构 `<8Biiih5hHHIIH`，含独立反馈/位置/速度年龄；STATE95字节，结构 `<IBH7I15I`；INFO28字节，结构 `<I12sIIHH`；ACK3字节（原命令/status/ID）。
@@ -86,5 +84,3 @@ bash firmware/PICO_CAN/scripts/build.sh Robot14
 - CAN owner只解析非阻塞RX与入队TX；低优先任务承担阻塞串口发送，避免日志阻塞电机通信。
 
 实现：`tools/pico_workbench/ui/robot14_{model,tuning}.py`、`firmware/PICO_CAN/App/robot/Communicate/robot_{link,uart}.[ch]`。
-
-验证见 `docs/validation/2026-11-16-robot14-tuning.md`。**软件模拟通过不代表14台硬件联调通过。**

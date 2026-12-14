@@ -8,12 +8,29 @@ import time
 import tkinter as tk
 from tkinter import ttk, messagebox, filedialog, scrolledtext
 
-from engine import LOGS, Manager, ports
-from robot14_model import Worker, topology, fresh, target, CAPS
+from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).parent / 'vendor'))
+from serial.tools.list_ports import comports
+
+import platform_tools as tools
+from robot14_model import (Worker, topology, fresh, target, CAPS, DAMPING, FSM_FRESH,
+                           MODE_LABELS, manual_allowed, mode_allowed)
+
+
+LOGS = tools.ROOT / 'logs'
+FIRMWARE = tools.ROOT.parents[1] / 'firmware' / 'PICO_CAN'
+
+
+def ports():
+    return [{'device': p.device, 'name': p.description,
+             'kind': 'board' if p.vid == 0x0483 else 'other'}
+            for p in sorted(comports(), key=lambda p: p.device)]
 
 
 class Robot14Panel:
-    def __init__(self, parent=None, manager=None):
+    def __init__(self, parent=None):
         from appearance import apply_theme
         self.window = tk.Toplevel(parent) if parent else tk.Tk()
         apply_theme(self.window)
@@ -23,7 +40,6 @@ class Robot14Panel:
         if parent:
             self.window.transient(parent)
             self.window.grab_set()
-        self.manager = manager or Manager()
         self.worker = None
         self.connected = False
         self.closing = False
@@ -32,6 +48,8 @@ class Robot14Panel:
         self.nodes = {}
         self.health = None
         self.health_received = 0
+        self.fsm = self.requested_mode = None
+        self.fsm_received = 0
         self.last_error = None
         self.folder = None
         self.history = {i: deque(maxlen=800) for i in range(1, 15)}
@@ -54,12 +72,26 @@ class Robot14Panel:
         self.connect_button.pack(side='left')
         self.disconnect_button = ttk.Button(bar, text='断开', command=self.disconnect, state='disabled')
         self.disconnect_button.pack(side='left', padx=6)
-        self.build_button = ttk.Button(bar, text='仅编译 Robot14', command=self.build)
+        self.build_button = ttk.Button(bar, text='仅编译', command=self.build)
         self.build_button.pack(side='right')
+        self.preset = ttk.Combobox(bar, state='readonly', width=15,
+                                   values=('Robot14-FSM14', 'Robot14-FSM7', 'RcBench'))
+        self.preset.current(0)
+        self.preset.pack(side='right')
         self.reset_button = ttk.Button(bar, text='复位开发板（清锁存）', command=self.reset_mcu)
         self.reset_button.pack(side='right', padx=6)
         self.status = tk.StringVar(value='未连接；请先手动烧录本次 Robot14 固件。连接不使能、不复位、不烧录。')
         ttk.Label(f, textvariable=self.status, wraplength=1200).pack(anchor='w', pady=5)
+        bar = ttk.Frame(f)
+        bar.pack(fill='x')
+        ttk.Label(bar, text='整机模式').pack(side='left', padx=(0, 6))
+        self.mode_buttons = {}
+        for mode, label in MODE_LABELS.items():
+            button = ttk.Button(bar, text=label, state='disabled', command=lambda m=mode: self.switch_mode(m))
+            button.pack(side='left', padx=2)
+            self.mode_buttons[mode] = button
+        self.fsm_text = tk.StringVar(value='等待板端状态')
+        ttk.Label(bar, textvariable=self.fsm_text).pack(side='left', padx=8)
         columns = ('id', 'bus', 'model', 'phase', 'p', 'v', 't', 'temp', 'age', 'target', 'fault')
         ttk.Style(self.window).configure('Robot14.Treeview', rowheight=23, font=('Noto Sans CJK SC',9))
         self.table = ttk.Treeview(f, columns=columns, show='headings', height=14, selectmode='browse', style='Robot14.Treeview')
@@ -86,7 +118,7 @@ class Robot14Panel:
         self.motor_combo.pack(side='left')
         self.motor_combo.bind('<<ComboboxSelected>>', self.selected)
         self.duration = tk.StringVar(value='10')
-        ttk.Label(bar, text='本次使能时长（1–60秒）').pack(side='left', padx=(10, 3))
+        ttk.Label(bar, text='逐台使能时长（1–60秒）').pack(side='left', padx=(10, 3))
         ttk.Spinbox(bar, from_=1, to=60, textvariable=self.duration, width=5).pack(side='left')
         self.operator = tk.BooleanVar(value=False)
         ttk.Checkbutton(bar, text='已确认固定 / 支撑、空载与硬件急停；零力矩不保持重力负载',
@@ -144,6 +176,7 @@ class Robot14Panel:
     def refresh(self):
         self.ports = ports()
         old = self.port.get()
+        self.port.set('')
         labels = [f"{p['device']} · {p['name']}" for p in self.ports]
         self.port.configure(values=labels)
         if labels:
@@ -163,11 +196,10 @@ class Robot14Panel:
 
     def connect(self):
         if self.busy() or self.building: return
-        if any(j.status=='running' for j in self.manager.jobs.values()):
-            messagebox.showerror('任务运行中', '先结束其他编译、烧录或串口采集任务。', parent=self.window)
-            return
-        if self.port.current()<0: return
+        if not 0 <= self.port.current() < len(self.ports): return
         self.nodes.clear()
+        self.fsm = self.requested_mode = None
+        self.fsm_text.set('等待板端状态')
         for history in self.history.values(): history.clear()
         self.health = None
         self.health_received = 0
@@ -184,6 +216,21 @@ class Robot14Panel:
         if self.worker:
             self.worker.close()
             self.status.set('正在关闭；若存在受控电机，先请求全部锁存停机并等待确认。')
+
+    def switch_mode(self, mode):
+        worker = self.worker
+        if not worker or not self.connected or not mode_allowed(self.fsm, mode, self.requested_mode):
+            return
+        if mode == DAMPING:
+            if not self.operator.get():
+                messagebox.showwarning('整组阻尼', '请先勾选下方硬件安全确认。', parent=self.window)
+                return
+            ids = '、'.join(str(i) for i in range(1, 15) if self.fsm['members'] & (1 << (i-1)))
+            if not messagebox.askyesno('切换到整组阻尼', f'将使能成员 ID {ids} 并持续施加速度阻尼。\n'
+                    '本窗口将持续续约。点击“零力矩待机”可请求整组失能。确认继续？', parent=self.window):
+                return
+        if self.worker is worker and self.connected and not self.latched:
+            worker.submit('mode', mode)
 
     def zero(self):
         for value in self.values: value.set('0')
@@ -288,7 +335,6 @@ class Robot14Panel:
                 end = time.monotonic() + 2.0
                 while self.worker and self.worker.thread.is_alive() and time.monotonic() < end:
                     time.sleep(.05)
-                import platform_tools as tools
                 serials = tools.stlink_serials()
                 if not serials:
                     raise RuntimeError('未找到 ST-LINK（检查 USB 连接与 udev 权限）。')
@@ -307,19 +353,17 @@ class Robot14Panel:
 
     def build(self):
         if self.busy() or self.building: return
-        import threading
+        preset = self.preset.get()
         self.building = True
         def run():
             try:
-                job = self.manager.start('build', 'Robot14')
-                after = 0
-                while True:
-                    snapshot = job.snapshot(True, after)
-                    for line in snapshot['lines']: self.events.put(('message', line['text']))
-                    after = snapshot['sequence']
-                    if job.status != 'running': break
-                    time.sleep(.1)
-                self.events.put(('message', f'Robot14 编译：{job.status}；本窗口不会自动烧录。'))
+                for args in (['--preset', preset], ['--build', '--preset', preset, '--parallel', '4']):
+                    result = subprocess.run(['cmake', *args], cwd=FIRMWARE, env=tools.environment(),
+                                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                            text=True, errors='replace')
+                    self.events.put(('message', result.stdout))
+                    result.check_returncode()
+                self.events.put(('message', f'{preset} 编译完成，未烧录。'))
             except Exception as exc:
                 self.events.put(('error', str(exc)))
             finally:
@@ -391,7 +435,14 @@ class Robot14Panel:
     def event(self, kind, value):
         if kind=='info':
             self.connected = True
-            self.status.set(f"Robot14 验证通过 · UID {value['uid']} · 160MHz · 默认只读；请逐台操作。")
+            self.status.set(f"Robot14 验证通过 · UID {value['uid']} · 160MHz · 已连接，等待操作。")
+        elif kind=='fsm':
+            self.fsm, self.fsm_received = value, time.monotonic()
+            target = f" → {value['target']}（等待确认）" if value['pending'] else ''
+            self.fsm_text.set(f"整机 {value['state']}{target}　确认掩码 0x{value['acks']:04X} / "
+                              f"0x{value['members']:04X}　整组失能反馈{'已确认' if value['stopped'] else '未确认'}")
+        elif kind=='mode_request':
+            self.requested_mode = value
         elif kind=='node':
             self.nodes[value['id']] = value
             self.history[value['id']].append(value)
@@ -414,6 +465,8 @@ class Robot14Panel:
             self.folder = Path(value)
             self.log_path.set(value)
         elif kind=='closed':
+            self.fsm = self.requested_mode = None
+            self.fsm_text.set('等待板端状态')
             self.connected = False
             self.status.set(('连接已关闭；错误：'+self.last_error) if self.last_error else value)
             self.log(value)
@@ -454,6 +507,14 @@ class Robot14Panel:
         self.stop_button.configure(state='normal' if busy else 'disabled')
         n = self.nodes.get(int(self.motor.get()))
         can_control = self.connected and busy and not self.latched and self.health is not None and now-self.health_received<.5
+        fsm_fresh = self.fsm is not None and now-self.fsm_received <= FSM_FRESH
+        if self.fsm and not fsm_fresh:
+            self.fsm_text.set('整机遥测过期，等待板端更新')
+        for mode, button in self.mode_buttons.items():
+            allowed = can_control and fsm_fresh and mode_allowed(self.fsm, mode, self.requested_mode)
+            button.configure(state='normal' if allowed else 'disabled')
+        can_control = (can_control and (not self.fsm or fsm_fresh) and
+                       manual_allowed(self.fsm, self.requested_mode))
         self.enable_button.configure(state='normal' if can_control and fresh(n, now) and n['phase']=='IDLE' else 'disabled')
         ready = [i for i in range(1, 15)
                  if fresh(self.nodes.get(i), now) and self.nodes[i]['phase'] == 'IDLE'

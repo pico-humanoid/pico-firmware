@@ -8,282 +8,46 @@
       "binaryDir": "${sourceDir}/build/${presetName}",
       "toolchainFile": "${sourceDir}/cmake/gcc-arm-none-eabi.cmake",
       "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "Debug"
-      },
-      "environment": {
-        "PATH": "C:/Users/21615/AppData/Local/stm32cube/bundles/gnu-tools-for-stm32/14.3.1+st.2/bin;C:/Users/21615/AppData/Local/stm32cube/bundles/ninja/1.13.2+st.1/bin;D:/STM32Tools/bin;$penv{PATH}"
+        "CMAKE_BUILD_TYPE": "Debug",
+        "PICO_RC_CH5_PIN": "PA0"
       }
     },
     {
-      "name": "Loopback",
-      "displayName": "G474 internal loopback",
+      "name": "RcBench",
       "inherits": "base",
       "cacheVariables": {
-        "PICO_EXTERNAL_CAN": "OFF"
+        "PICO_APP": "RcBench"
       }
     },
     {
-      "name": "External",
-      "displayName": "G474 external CAN 1 Mbit/s",
+      "name": "Robot14-FSM7",
       "inherits": "base",
       "cacheVariables": {
-        "PICO_EXTERNAL_CAN": "ON"
+        "PICO_APP": "Robot14",
+        "PICO_ROBOT_MEMBER_MASK": "0x007F"
       }
     },
     {
-      "name": "linux-base",
-      "hidden": true,
-      "generator": "Ninja",
-      "binaryDir": "${sourceDir}/build/${presetName}",
-      "toolchainFile": "${sourceDir}/cmake/gcc-arm-none-eabi.cmake",
+      "name": "Robot14-FSM14",
+      "inherits": "base",
       "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "Debug"
-      },
-      "condition": {
-        "type": "equals",
-        "lhs": "${hostSystemName}",
-        "rhs": "Linux"
-      }
-    },
-    {
-      "name": "Linux-Loopback",
-      "displayName": "Linux: G474 internal loopback",
-      "inherits": "linux-base",
-      "cacheVariables": {
-        "PICO_EXTERNAL_CAN": "OFF",
-        "PICO_APP": "Bringup"
-      }
-    },
-    {
-      "name": "Linux-External",
-      "displayName": "Linux: G474 external CAN 1 Mbit/s",
-      "inherits": "linux-base",
-      "cacheVariables": {
-        "PICO_EXTERNAL_CAN": "ON",
-        "PICO_APP": "Bringup"
-      }
-    },
-    {
-      "name": "Linux-BMS-Read-500K",
-      "displayName": "Linux: read-only BMS-Read-500K",
-      "inherits": "linux-base",
-      "cacheVariables": {
-        "PICO_APP": "BMS",
-        "PICO_DEVICE_BITRATE": "500000"
-      }
-    },
-    {
-      "name": "Linux-Power-Read-1M",
-      "displayName": "Linux: read-only Power-Read-1M",
-      "inherits": "linux-base",
-      "cacheVariables": {
-        "PICO_APP": "Power",
-        "PICO_DEVICE_BITRATE": "1000000",
-        "PICO_POWER_STATUS_ENDIAN": "BIG"
-      }
-    },
-    {
-      "name": "Linux-Power-Read-500K",
-      "displayName": "Linux: read-only Power-Read-500K",
-      "inherits": "linux-base",
-      "cacheVariables": {
-        "PICO_APP": "Power",
-        "PICO_DEVICE_BITRATE": "500000",
-        "PICO_POWER_STATUS_ENDIAN": "BIG"
-      }
-    },
-    {
-      "name": "Linux-BMS-Read-500K-CAN2",
-      "displayName": "Linux: read-only BMS 500K on FDCAN2 (PB12/PB13)",
-      "inherits": "linux-base",
-      "cacheVariables": {
-        "PICO_APP": "BMS",
-        "PICO_CAN_CHANNEL": "2",
-        "PICO_DEVICE_BITRATE": "500000",
-        "PICO_BMS_RTR_DLC": "0",
-        "PICO_BMS_CRC_ENDIAN": "BIG",
-        "PICO_POWER_STATUS_ENDIAN": "BIG"
-      }
-    },
-    {
-      "name": "Linux-Power-Read-500K-CAN2",
-      "displayName": "Linux: read-only Power 500K on FDCAN2 (PB12/PB13)",
-      "inherits": "linux-base",
-      "cacheVariables": {
-        "PICO_APP": "Power",
-        "PICO_CAN_CHANNEL": "2",
-        "PICO_DEVICE_BITRATE": "500000",
-        "PICO_POWER_ID": "0xAA",
-        "PICO_POWER_STATUS_ENDIAN": "BIG"
-      }
-    },
-    {
-      "name": "Linux-BMS-Read-500K-CAN3",
-      "displayName": "Linux: read-only BMS 500K on FDCAN3 (PA8/PA15)",
-      "inherits": "linux-base",
-      "cacheVariables": {
-        "PICO_APP": "BMS",
-        "PICO_CAN_CHANNEL": "3",
-        "PICO_DEVICE_BITRATE": "500000",
-        "PICO_BMS_RTR_DLC": "0",
-        "PICO_BMS_CRC_ENDIAN": "BIG",
-        "PICO_POWER_STATUS_ENDIAN": "BIG"
-      }
-    },
-    {
-      "name": "Linux-Power-Read-500K-CAN3",
-      "displayName": "Linux: read-only Power 500K on FDCAN3 (PA8/PA15)",
-      "inherits": "linux-base",
-      "cacheVariables": {
-        "PICO_APP": "Power",
-        "PICO_CAN_CHANNEL": "3",
-        "PICO_DEVICE_BITRATE": "500000",
-        "PICO_POWER_ID": "0xAA",
-        "PICO_POWER_STATUS_ENDIAN": "BIG"
-      }
-    },
-    {
-      "name": "Linux-Power-Baud-1M-to-500K",
-      "displayName": "Linux: GATED Linux-Power-Baud-1M-to-500K",
-      "inherits": "linux-base",
-      "cacheVariables": {
-        "PICO_APP": "PowerBaud",
-        "PICO_DEVICE_BITRATE": "1000000",
-        "PICO_POWER_BAUD_TARGET": "500000",
-        "PICO_POWER_ID": "0xAA",
-        "PICO_POWER_STATUS_ENDIAN": "BIG"
-      }
-    },
-    {
-      "name": "Linux-Power-Baud-500K-to-1M",
-      "displayName": "Linux: GATED Linux-Power-Baud-500K-to-1M",
-      "inherits": "linux-base",
-      "cacheVariables": {
-        "PICO_APP": "PowerBaud",
-        "PICO_DEVICE_BITRATE": "500000",
-        "PICO_POWER_BAUD_TARGET": "1000000",
-        "PICO_POWER_ID": "0xAA",
-        "PICO_POWER_STATUS_ENDIAN": "BIG"
-      }
-    },
-    {
-      "name": "Linux-Dual-Read-500K",
-      "displayName": "Linux: BMS + Power read-only on shared FDCAN1 500K",
-      "inherits": "linux-base",
-      "cacheVariables": {
-        "PICO_APP": "Dual",
-        "PICO_DEVICE_BITRATE": "500000",
-        "PICO_POWER_ID": "0xAA",
-        "PICO_BMS_RTR_DLC": "0",
-        "PICO_BMS_CRC_ENDIAN": "BIG",
-        "PICO_POWER_STATUS_ENDIAN": "BIG"
-      }
-    },
-    {
-      "name": "Linux-Dual-Read-500K-CAN2",
-      "displayName": "Linux: BMS + Power read-only on shared FDCAN2 500K",
-      "inherits": "linux-base",
-      "cacheVariables": {
-        "PICO_APP": "Dual",
-        "PICO_CAN_CHANNEL": "2",
-        "PICO_DEVICE_BITRATE": "500000",
-        "PICO_POWER_ID": "0xAA",
-        "PICO_BMS_RTR_DLC": "0",
-        "PICO_BMS_CRC_ENDIAN": "BIG",
-        "PICO_POWER_STATUS_ENDIAN": "BIG"
-      }
-    },
-    {
-      "name": "Linux-Dual-Read-500K-CAN3",
-      "displayName": "Linux: BMS + Power read-only on shared FDCAN3 500K",
-      "inherits": "linux-base",
-      "cacheVariables": {
-        "PICO_APP": "Dual",
-        "PICO_CAN_CHANNEL": "3",
-        "PICO_DEVICE_BITRATE": "500000",
-        "PICO_POWER_ID": "0xAA",
-        "PICO_BMS_RTR_DLC": "0",
-        "PICO_BMS_CRC_ENDIAN": "BIG",
-        "PICO_POWER_STATUS_ENDIAN": "BIG"
-      }
-    },
-    {
-      "name": "Linux-Robot14",
-      "displayName": "Linux: 14 motors + CAN1 dual devices (160MHz / FreeRTOS)",
-      "inherits": "linux-base",
-      "cacheVariables": {
-        "PICO_APP": "Robot14"
+        "PICO_APP": "Robot14",
+        "PICO_ROBOT_MEMBER_MASK": "0x3FFF"
       }
     }
   ],
   "buildPresets": [
     {
-      "name": "Loopback",
-      "configurePreset": "Loopback"
+      "name": "RcBench",
+      "configurePreset": "RcBench"
     },
     {
-      "name": "External",
-      "configurePreset": "External"
+      "name": "Robot14-FSM7",
+      "configurePreset": "Robot14-FSM7"
     },
     {
-      "name": "Linux-Loopback",
-      "configurePreset": "Linux-Loopback"
-    },
-    {
-      "name": "Linux-External",
-      "configurePreset": "Linux-External"
-    },
-    {
-      "name": "Linux-BMS-Read-500K",
-      "configurePreset": "Linux-BMS-Read-500K"
-    },
-    {
-      "name": "Linux-Power-Read-1M",
-      "configurePreset": "Linux-Power-Read-1M"
-    },
-    {
-      "name": "Linux-Power-Read-500K",
-      "configurePreset": "Linux-Power-Read-500K"
-    },
-    {
-      "name": "Linux-BMS-Read-500K-CAN2",
-      "configurePreset": "Linux-BMS-Read-500K-CAN2"
-    },
-    {
-      "name": "Linux-Power-Read-500K-CAN2",
-      "configurePreset": "Linux-Power-Read-500K-CAN2"
-    },
-    {
-      "name": "Linux-BMS-Read-500K-CAN3",
-      "configurePreset": "Linux-BMS-Read-500K-CAN3"
-    },
-    {
-      "name": "Linux-Power-Read-500K-CAN3",
-      "configurePreset": "Linux-Power-Read-500K-CAN3"
-    },
-    {
-      "name": "Linux-Power-Baud-1M-to-500K",
-      "configurePreset": "Linux-Power-Baud-1M-to-500K"
-    },
-    {
-      "name": "Linux-Power-Baud-500K-to-1M",
-      "configurePreset": "Linux-Power-Baud-500K-to-1M"
-    },
-    {
-      "name": "Linux-Dual-Read-500K",
-      "configurePreset": "Linux-Dual-Read-500K"
-    },
-    {
-      "name": "Linux-Dual-Read-500K-CAN2",
-      "configurePreset": "Linux-Dual-Read-500K-CAN2"
-    },
-    {
-      "name": "Linux-Dual-Read-500K-CAN3",
-      "configurePreset": "Linux-Dual-Read-500K-CAN3"
-    },
-    {
-      "name": "Linux-Robot14",
-      "configurePreset": "Linux-Robot14"
+      "name": "Robot14-FSM14",
+      "configurePreset": "Robot14-FSM14"
     }
   ]
 }

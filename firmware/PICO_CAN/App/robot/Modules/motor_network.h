@@ -1,6 +1,7 @@
 #ifndef ROBOT_MOTOR_NETWORK_H
 #define ROBOT_MOTOR_NETWORK_H
 #include "Peripheral/rs_motor.h"
+#include "board_fsm.h"
 typedef enum {
   MOTOR_IDLE,
   MOTOR_STOP_WAIT,
@@ -39,9 +40,20 @@ enum {
   MOTOR_STOP_REQUEST,
   MOTOR_STOP_CAN_FATAL,
   MOTOR_STOP_NEW_SESSION,
-  MOTOR_STOP_HOST_LEASE
+  MOTOR_STOP_HOST_LEASE,
+  MOTOR_STOP_FSM_TIMEOUT,
+  MOTOR_STOP_RC_SIGNAL
 };
+typedef enum { MODE_LOCAL, MODE_LINK, MODE_RC } RobotModeSource;
 typedef struct {
+  BoardFsm fsm;
+  RobotModeSource mode_source;
+  uint32_t mode_lease_ms;
+  bool disarm_confirmed, rc_owns_modes;
+  uint16_t damping_sent;
+  /* Exclusive USART1 writer in confirmed DEBUG. Bits use internal id-1. */
+  uint16_t host_controlled;
+  uint32_t damping_sent_ms[ROBOT_MOTOR_COUNT];
   RobotMotor motors[ROBOT_MOTOR_COUNT];
   uint8_t cursor[2];
   uint32_t next_poll_ms[2];
@@ -53,11 +65,21 @@ typedef struct {
 } MotorNetwork;
 typedef bool (*RobotMotorSend)(void *context, uint8_t bus,
                                const CanFrame *frame, uint32_t now);
-void MotorNetwork_Init(MotorNetwork *n);
+void MotorNetwork_Init(MotorNetwork *n, uint32_t now, uint16_t members);
+bool MotorNetwork_KeepDamping(MotorNetwork *n, RobotModeSource source, uint32_t now);
+bool MotorNetwork_RequestMode(MotorNetwork *n, BoardFsmMode mode, RobotModeSource source,
+                              uint32_t now);
 bool MotorNetwork_Enable(MotorNetwork *n, uint8_t id, uint32_t now);
 bool MotorNetwork_Disable(MotorNetwork *n, uint8_t id, uint32_t now);
 bool MotorNetwork_SetCommand(MotorNetwork *n, uint8_t id, const RsCommand *c,
                              uint32_t now);
+typedef struct {
+  uint32_t received_ms;
+  uint16_t mask;
+  RsCommand motor[ROBOT_MOTOR_COUNT];
+} RobotHostBatch;
+/* RobotComm only. A neutral batch arms its idle targets in confirmed DEBUG. */
+bool MotorNetwork_HostBatch(MotorNetwork *n, const RobotHostBatch *batch, uint32_t now);
 void MotorNetwork_StopAll(MotorNetwork *n, uint32_t now);
 void MotorNetwork_StopAllCode(MotorNetwork *n, uint32_t now, uint8_t reason,
                               uint8_t motor);

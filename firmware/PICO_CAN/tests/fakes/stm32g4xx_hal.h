@@ -28,6 +28,8 @@ typedef struct { uint32_t Identifier, IdType, RxFrameType, DataLength, FDFormat;
 typedef struct { uint32_t Identifier, MessageMarker; } FDCAN_TxEventFifoTypeDef;
 typedef struct { uint32_t TxErrorCnt, RxErrorCnt; } FDCAN_ErrorCountersTypeDef;
 typedef struct { int dummy; } UART_HandleTypeDef;
+typedef struct { int dummy; } DMA_HandleTypeDef;
+void HAL_DMA_IRQHandler(DMA_HandleTypeDef *);
 typedef enum { GPIO_PIN_RESET, GPIO_PIN_SET } GPIO_PinState;
 #define GPIOA ((void *)1)
 #define GPIOB ((void *)2)

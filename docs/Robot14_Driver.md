@@ -1,8 +1,97 @@
-# Robot14：14 电机 + CAN1 双设备驱动（2026-11-16）
+# Robot14 整机驱动与五状态控制
+
+## 整机状态机（2026-12-03）
+
+`PICO_APP=Robot14` 在同一个 `RobotComm` 任务中运行 `BoardFsm`、真实电机驱动和 CAN1 双设备轮询。位 0 对应 ID1，位 13 对应 ID14。整机镜像默认要求 `0x3FFF`，CAN2 七台台架使用 `0x007F`。配置成员缺失时会锁存停机。单板模拟由单独的 `PICO_APP=RcBench` 提供。
+
+| 状态 | 发给电机的指令 | 完成条件与指示 |
+| --- | --- | --- |
+| 0 `SELF_CHECK` 自检 | 类型 17 轮询 `0x7019` 位置和 `0x701B` 速度。正常上电期间只读 | 900 ms 内所有成员同时具备最近 500 ms 的两项有效读数。等待时 LED 熄灭 |
+| 1 `ZERO_TORQUE` 零力矩待机 | 自检通过后继续只读。显式请求该模式时，向各成员发送类型 4 停机 | 各成员返回类型 2、模式 0 后置 `disarm_confirmed`。仅自检通过时该标志为 0。稳定时 LED 闪 1 下 |
+| 2 `DAMPING` 阻尼 | 先逐台停机确认，写并读回 MIT 模式和 200 ms 通信看门狗，发送零目标、使能。随后周期性发送类型 1，位置、速度、前馈力矩和 Kp 均为 0，Kd 为 0.60 | 每台提交阻尼帧后收到更新的类型 2 运行反馈（模式 2）才完成。反馈能确认运行状态，Kd 的物理效果须上台架验收。稳定时 LED 闪 2 下 |
+| 3 `DEBUG_RESERVED` 调试 | 显式请求先让全组停机。随后可对指定节点执行原有 ENABLE、SET、DISABLE，其他节点维持待机 | 稳定时 LED 闪 3 下。为兼容调参工具，从待机显式 ENABLE 某一台也可进入调试，仅该台走使能握手 |
+| 4 `FAULT_LOCKED` 故障锁定 | 撤销旧控制发送，向 ID1–14 逐台重发类型 4，直至各自报告停机 | `STATE.stop_pending` 标出仍待反馈的 ID。七台台架上，未接的七台会保留对应位。排除故障并复位后重新自检。LED 熄灭 |
+
+切换中 `state` 保留上次确认值，`target` 表示本次请求。以 `pending=0` 和预期 `state` 判断切换完成。零力矩请求可以打断正在进行的阻尼使能。阻尼来源必须持续续期，命令或运行反馈中断超过 100 ms 会触发全组锁存。单个驱动握手超过 300 ms 或整组切换达到 900 ms 也会锁存。
+
+### 遥控器与模式控制权
+
+接收机 CH5 由 TIM2 捕获，`RobotComm` 每轮调用 `RcSwitch_Step()` 判断档位。默认接 PA0，构建选项 `PICO_RC_CH5_PIN=PA1` 可改用 PA1。自检通过后，先保持物理 0 档取得模式控制权。连续 3 帧稳定 PWM 才确认档位。当前遥控器的 0 档（1800–2100 µs）请求零力矩，1 档（1350–1650 µs）请求阻尼，2 档（900–1200 µs）请求调试。不要同时在发射机上反向 CH5。遥控器取得控制权后由它选择调试或阻尼，工作台仍可请求零力矩或急停。可视化界面显示的 `state` 与 `pending` 是整机模式的确认结果。
+
+没有接入遥控器时，也可用工作台选择模式，或在任务内调用 `Robot_RequestMode(mode)` 并读取快照确认。阻尼需要同一来源周期续期，板内接口为 `Robot_KeepDamping()`。工作台协议见 [Robot14 串口协议](Robot14_Tuning.md#7-串口协议摘要仅供开发)。
+
+### 无电机测试 CH5（RcBench）
+
+这是独立测试镜像，复用 Robot14 的 TIM2 捕获、`RcSwitch_Step` 和整机状态机。仅模拟一个静止成员及其应答，不初始化 CAN，不使用正式工作台二进制协议。测试完成后换回 FSM7 或 FSM14。
+
+1. 接收机按规格独立供电、与开发板共地，CH5 使用 3.3 V 逻辑电平接 PA0（A0 / CN7-28）。信号为 5 V 时先转换电平。无需电机或电源板。
+2. 在 `firmware/PICO_CAN` 目录执行以下命令，烧录 `build/RcBench/PICO_CAN.hex`。若信号接 PA1（A1 / CN7-30），把构建参数改成 `PA1`。
+
+```bash
+cmake --preset RcBench -DPICO_RC_CH5_PIN=PA0
+cmake --build build/RcBench
+```
+
+3. 用串口终端打开 ST-LINK 虚拟串口（115200、8N1），观察 `RC_TEST` 的 `width_us`、`period_us`、`stable`（连续同档计数，最多 3）和 `state`。状态改变立即打印，稳定后约每 250 ms 打印一次。
+4. 先拨低档接管，再按低→中→高→中→低往返，每档保持 3 秒。预期 `ZERO_TORQUE` / `DAMPING` / `DEBUG_RESERVED` 分别对应 PA5 LED 每组闪 1 / 2 / 3 次。确认三档脉宽与上节范围一致，周期应在 8000–30000 µs。
+5. 接管前，`NO_SIGNAL` 表示没有新脉冲，`INVALID_PWM` 表示脉宽或周期不符合要求，`WAIT_LOW` 表示等待连续三帧低档。接管后连续 100 ms 没有稳定有效档位则 `FAULT_LOCKED`、LED 熄灭，恢复低档后按 RESET 重试。若发射机关机后接收机仍输出有效 PWM，板端看到的是接收机保持或预设的档位。
+
+### 台架验收顺序
+
+1. 固定机身与关节、卸除负载，准备独立断电。核对电机供电、ID、收发器与终端。仅接 CAN2 的 ID1–7 时使用七台镜像。CAN3 的 ID8–14 接齐后再使用整机镜像。两种镜像均采用标准 CAN 接线。
+2. 电机及总线就绪后启动开发板，连接 Robot14 工作台。检查 `members`、`acks`、两项反馈年龄，以及各节点位置和速度。自检应进入待机，抓包应只见电机参数读取；随后通过板内 API 或串口 `MODE=1` 请求显式停机，观察类型 4、各节点模式 0、`disarm_confirmed=1`。另行查看 CAN1 的 BMS 和电源板各自的有效数据。
+3. 请求 `DEBUG_RESERVED`，先显式使能一台，在无负载条件下核对目标、反馈和失能。确认其余节点保持待机。再请求全组零力矩并等待全组停机确认。
+4. 用同一控制源一次请求 `DAMPING` 并持续续期。记录两路总线、所有成员的类型 1 增益和类型 2 反馈，确认每台都进入运行，待 `pending=0` 后在受支撑的小幅运动下核对阻尼。请求零力矩，确认全组退出运行。
+5. 分别验证缺少一个成员时的开机自检、阻尼时停止续期、急停、反馈丢失。每项独立复位开始，使用断电预设缺席节点或台架反馈屏蔽进行注入。记录首个停机原因、`stop_pending` 和各关节实际状态。恢复通信后，须保持锁定直至人工复位。
+
+从 `firmware/PICO_CAN` 构建与本次验收对应的镜像：
+
+```bash
+cmake --preset Robot14-FSM14
+cmake --build build/Robot14-FSM14
+cmake --preset Robot14-FSM7
+cmake --build build/Robot14-FSM7
+```
+
+### 上位机串口联调
+
+NUCLEO-G474RE 的两个串口可同时使用。工作台继续连接 ST-LINK 虚拟串口（LPUART1，115200）。运行 `pico_py.mcu` 的主机另接 **3.3 V TTL 串口，921600、8N1、无流控**。
+
+| 开发板 | 上位机串口适配器 |
+| --- | --- |
+| PA9 / USART1_TX / CN10-21 | RX |
+| PA10 / USART1_RX / CN10-33 | TX |
+| GND / CN10-20 | GND |
+
+先用官方 SDK 的默认量程读一帧。将 `port` 换成这个适配器的实际端口。此示例只读，待机时即可验证串口。
+
+```python
+from pico_py.mcu import Mcu
+
+port = "/dev/ttyUSB0"
+with Mcu(port, 921600) as mcu:
+    data = mcu.read_data(timeout=1.0)
+    print("有完整反馈的电机", [i for i, motor in enumerate(data.motor) if motor.valid])
+    print("BMS", data.battery.valid, "电源板", data.board.valid)
+```
+
+`HostComm` 约每 20 ms 发送一帧（50 Hz）。上位机收到一帧即可确认 USART1 上行通畅。CAN 设备的采样周期和有效条件各自独立。
+
+- **电机**取 100 ms 内的类型 2 反馈，包含位置、速度、力矩、温度、故障和电机运行状态。上电待机主要轮询位置和速度参数，此时 `data.motor[id].valid` 可以为 `False`。工作台仍可查看这些参数和整机模式。
+- **BMS** 在 CAN1 上取得 `0x100/101/102/105` 新鲜应答并有有效温度探头后，置 `data.battery.valid=True`。上报整包电压、电流（充电为正）、SOC、最高有效探头温度和保护码。CAN1 在启动 3 s 后开始轮询，所需应答超过 10 s 会清除有效位。
+- **电源板**从 CAN1 类型 `0x03` 采集输入电压、电机母线电压、温度、故障位和四路开关状态。厂商手册把总电流放在 ID 低 16 位表格列，单元格又标为与 `POWER_ID` 重叠的 Bit16–23。默认镜像会打包已知字段，按 SDK 的整组有效性规则保持 **`data.board.valid=False`**。可在工作台查看 CAN1 电源板应答和电压。待用已知非零负载核对 `status03_id & 0xFFFF` 的单位确为 0.01 A 后，在对应构建目录设置 `-DPICO_POWER_CURRENT_ID_LOW16_CONFIRMED=ON` 并重建。此时收到新鲜的类型 `0x03` 后会置 `board.valid=True`。仅接收 CH5 时，`data.remote.valid` 保持 `False`。
+
+**验证下行时**，先在有支撑的台架上让电机静止，等工作台显示 `DEBUG_RESERVED` 且 `pending=0`。遥控器已接管模式时用 CH5 高档进入调试。SDK 的 MIT 帧只提交电机指令，模式由遥控器或工作台选择。
+
+1. 建议先选 ID1。上位机以 20 ms 为周期调用 `mcu.write_commands({1: MitCommand(valid=True)})`（从 `pico_py.mcu` 导入 `MitCommand`）。五个 MIT 参数默认全零。第一批中性指令会使选中的电机开始使能握手。要测试七台时，首次就选 `{i: MitCommand(valid=True) for i in range(1, 8)}`。线上掩码为 `0xFE`，工作台成员掩码为 `0x007F`。
+2. 握手期间保持中性指令，直到每个选中 ID 都有 `data.motor[id].valid` 且 `data.motor[id].state == 2` 的反馈。此后可按相同周期提交调试范围内的目标。持续刷新每台已接管电机，任一台超过 100 ms 未续期会锁存全组停机。被拒绝的整批指令不会更新任何目标或续期。工作台可同时观察和急停。
+3. 正常结束时先用遥控器或工作台请求零力矩，待工作台显示 `ZERO_TORQUE`、`pending=0`、`disarm_confirmed=1`，再结束发送。修改选中的电机集合也从零力矩重新进入调试。
+
+协议及字段见 [pico_py MCU API](https://pico-humanoid.github.io/platform/software/pico_py/docs/APIs/mcu-api/#协议定义)。协议回归使用 `firmware/PICO_CAN/scripts/test-host.sh`，已安装官方 `pico_py.mcu` 时可额外运行 `python3 firmware/PICO_CAN/tests/test_pico_mcu.py firmware/PICO_CAN/build/Host-Tests/pico_mcu_fixture_0 0 --sdk` 复验双向字节流。
 
 ## 1. 本次交付与边界
 
-新增独立的 `PICO_APP=Robot14` 整机镜像，**不是把单机测试程序并排启动**。CAN1 复用已有的 `DualDeviceReader` / `DeviceReader` 与 BMS、电源板协议解析；CAN2/3 使用各自独立的发送状态、接收环与电机对象。旧测试镜像仍保留。
+新增独立的 `PICO_APP=Robot14` 整机镜像，**不是把单机测试程序并排启动**。CAN1 复用已有的 `DualDeviceReader` / `DeviceReader` 与 BMS、电源板协议解析；CAN2/3 使用各自独立的发送状态、接收环与电机对象。
 
 - “G474 主频 160hz”按 **160 MHz** 实现。
 - 用户所称 RS10 按本次附件 **RS10P** 实现，不代用其他 RS10 型号参数。
@@ -50,7 +139,10 @@ App/robot/
   Communicate/robot_can.[ch]     三路 HAL 收发、独立 RX 环、TX 截止时间
   Communicate/robot_link.[ch]    二进制会话/压缩批量命令/节点遥测
   Communicate/robot_uart.[ch]    中断RX、时间戳、低优先TX、错误隔离
+  Communicate/host_uart.[ch]     上位机 USART1 DMA 接收与发送
+  Communicate/pico_mcu.[ch]      pico_py.mcu 指令解码、电机与双设备反馈编码
   Application/robot_app.[ch]     单一 CAN owner、命令队列、双设备融合、快照
+  Application/host_comm.c        HostComm 接收指令、投递整批目标、周期发送反馈
   robot14.cmake                 本镜像及 FreeRTOS 构建源列表
 ```
 
@@ -73,10 +165,11 @@ App/robot/
 - CMSIS-RTOS V2 + FreeRTOS **10.3.1**、GCC ARM_CM4F port，heap_4、堆 **16384 B**，静态/动态分配均开启。
 - SysTick：RTOS，**1 kHz**；TIM6：独立 HAL 1 ms 时基。不要再给其他功能占用 TIM6 或重复定义这些中断。
 - NVIC：CAN1/2/3 IT0 **5**，TIM6 **5**，SysTick/PendSV **15**，分组 4；最大 RTOS syscall 中断优先级 5。
-- `RobotComm`：CMSIS High(40)，栈 **4096 B**（CubeMX 中 1024 words）；`Telemetry`：Normal(24)，栈 **2048 B**（512 words）。
+- 共有 **3 个应用任务**。`RobotComm` 使用 High(40)、栈 4096 B，独占三路 CAN 和状态机。`HostComm` 使用 AboveNormal(32)、栈 2560 B，负责 USART1 数据收发。`Telemetry` 使用 Normal(24)、栈 2048 B，负责 LPUART1 工作台发送。CubeMX 中的栈深度依次为 1024、640、512 words。
+- USART1 配置为异步 921600、8N1、无流控。DMA1 Channel1 循环接收，Channel2 普通模式发送，USART1 和两个 DMA 中断的优先级均为 5。
 - 栈溢出检查模式 2、malloc 失败 hook；错误进入 `Error_Handler`，并不保证此时软件还能发送停机帧。
 
-**兼容性设计**：只有 `PICO_APP=Robot14` 使用上述 160 MHz / RTOS / 新 CAN 时基。旧测试应用继续保留原 16 MHz 时钟，避免其硬编码波特率校验及既有实测条件失效；因此不能把旧单机测试 ELF 当成新整机 ELF。
+三个版本均为 160 MHz，只有两种整机版使用 FreeRTOS 和 CAN。
 
 ### CubeMX 核验与再生成注意
 
@@ -84,7 +177,7 @@ App/robot/
 
 TIM6 采用 `Core/Src/stm32g4xx_hal_timebase_tim.c` 的小型 CMSIS 寄存器实现，避免额外引入缺失的 HAL_TIM 驱动。不要将 CubeMX 新生成的 HAL_TIM 版 timebase/IRQ 与当前实现同时编译。
 
-当前 Core 文件保留了生产/旧镜像的条件分支，部分不在 CubeMX USER CODE 区。**不要直接对正在使用的工程目录点击 Generate Code 并无审查覆盖**。再生成请使用单独临时目录（并先保存当前修改），比较 `main.c`、`fdcan.c`、`stm32g4xx_it.c`、`freertos.c`、`FreeRTOSConfig.h`、HAL timebase 与 CMake 源列表，保留上述镜像分支，随后完整回归。`KeepUserCode=true` 并不能保住所有这些集成改动。
+当前 Core 文件保留了整机版和 RcBench的条件分支，部分不在 CubeMX USER CODE 区。再生成请使用单独临时目录（并先保存当前修改），比较 `main.c`、`fdcan.c`、`usart.c`、`dma.c`、`stm32g4xx_it.c`、`freertos.c`、`FreeRTOSConfig.h`、HAL timebase 与 CMake 源列表，保留镜像分支与 DMA 先于 USART1 的初始化顺序，再运行回归。
 
 ## 6. 使能、命令及停机接口
 
@@ -113,36 +206,9 @@ bool queued = Robot_SetCommand(1, &c);
 - **总线断路时停机帧也可能发不到**；总线停机、MCU 复位/卡死、看门狗设定与电源切断均须在支撑/低功率条件下验证。软件停机不能代替硬件急停。
 - 默认只读启动不会主动停掉在本控制器启动前就已运行的外部电机。接线/烧录前应先解除负载并安全断电，不能依赖软件启动状态保证实物失能。
 
-## 7. Ubuntu 22.04 / VSCode 构建与检查
+## 7. 构建与调试
 
-工程根目录为 `/home/zjy/Systems and Control/PICO/pico-firmware`，路径含空格，终端中务必整体加引号。
-
-```bash
-cd "/home/zjy/Systems and Control/PICO/pico-firmware"
-bash firmware/PICO_CAN/scripts/build.sh Robot14
-bash firmware/PICO_CAN/scripts/test-host.sh
-```
-
-也可进入 `firmware/PICO_CAN` 执行 `cmake --preset Linux-Robot14` 与 `cmake --build --preset Linux-Robot14 --parallel 4`。
-
-产物在 `firmware/PICO_CAN/build/Linux-Robot14/PICO_CAN.{elf,hex,bin}`。不需要 Windows 的 STM32 安装路径；FreeRTOS 已入仓，本地 `cmake + Ninja + arm-none-eabi-*` 即可构建。旧构建目录 `build/Robot14` 也可能存在；调试务必确认 ELF 是本次构建。
-
-### 诊断构建：CAN1 / CAN2 物理对调
-
-只用于隔离收发器/接线故障，**不是生产配置**。逻辑拓扑不变（CAN1 设备、CAN2/3 电机），但物理上设备走 FDCAN2（PB12/PB13，500 kbps），电机走 FDCAN1（PA11/PA12，1 Mbps），位时序、过滤器与中断实例一起交换；主机遥测中的 CAN1/CAN2 仍是逻辑编号。
-
-```bash
-cmake -S firmware/PICO_CAN -B firmware/PICO_CAN/build/Linux-Robot14-Swap -G Ninja \
-  -DCMAKE_TOOLCHAIN_FILE="firmware/PICO_CAN/cmake/gcc-arm-none-eabi.cmake" \
-  -DCMAKE_BUILD_TYPE=Debug -DPICO_APP=Robot14 -DPICO_ROBOT_SWAP_CAN12=ON
-cmake --build firmware/PICO_CAN/build/Linux-Robot14-Swap --parallel 4
-```
-
-烧录前必须把两路 CANH/CANL 物理对调：电机线束接 CAN1 收发器（PA12/PA11），BMS/电源板接 CAN2 收发器（PB13/PB12），并保持共地与终端电阻。测完重新烧回 `build/Linux-Robot14/PICO_CAN.elf`，恢复标准接线。2026-11-21 的实测结果见 `docs/validation/2026-11-21-can12-swap.md`。
-
-VSCode：打开**工程根目录**，终端 → 运行任务 → **Robot14: Build (Ubuntu)**；其前置任务会配置。另有 **Robot14: Host regression (no hardware)**。另有 **Robot14: Visual tuning (read-only connect)**；未添加自动烧录任务。
-
-原工作台的程序列表新增 **14电机整机 · CAN2/3 + CAN1双设备**，支持专用 **14电机整机可视化调参**。原单/双机示波器新增进入专用窗口的入口；必须结束旧连接，不能向本镜像发送旧调参命令。详见 `docs/Robot14_Tuning.md`。
+三种预设、构建目录和软件回归命令见[工程首页](../README.md)。
 
 当前观测入口：
 
@@ -150,20 +216,4 @@ VSCode：打开**工程根目录**，终端 → 运行任务 → **Robot14: Buil
 - SWD 调试中看 `robot_app.c` 的 `snapshot`：`network.motors[0..13]`（下标=id−1）、各节点 phase/反馈/fault_word、`can[0..2]`、`devices.bms/power`、拒绝与任务超期计数。
 - 断点会冻结通信并触发电机超时，**有负载运转时不要随意打断点**；先停机或采用非阻塞采集。
 
-## 8. 上板验收顺序与 2026-11-21 进度
-
-| 步骤 | 状态 |
-| --- | --- |
-| 1. 机械支撑、逐台核对型号/总线/ID、终端电阻 | 部分完成：ID1–7 已核对，CAN2 实物可用；CAN3/8–14 未接入 |
-| 2. 烧录并确认 160 MHz / 80 MHz / 1 ms / 无超期 | 已完成：INFO 返回 160 MHz，任务无超期 |
-| 3. CAN1 双设备 500K | 电源板已通过（约 53.3 V）；**BMS 仍无应答** |
-| 4. CAN2 逐台到 7 台、1M 位时序与回包 | **已完成**：ID1–7 全部返回位置/速度；CAN3 空载不再触发锁存 |
-| 5. 单台零力矩/位置/速度/力矩与 0x7005、0x7028 读回 | **已完成**：7 台逐台通过，ACTIVE→IDLE 正常，无故障位 |
-| 6. 停止、拔线、未 ACK、bus-off、复位失能时间 | 部分完成：锁存/复位流程已实测；拔线失能时间与联动仍需专项记录 |
-| 7. 14 台联合、关节零点/方向/限位、电源联锁 | 未开始；CAN2 七台整组“零力矩 + 三种模式”已通过，CAN3 未接入 |
-
-仍未完成：CAN3/ID8–14 接入、BMS 应答、额定力矩/温升/机械行程验收、关节级零点/方向/限位、电源安全联锁。**软件/小幅度实测通过不等于整机验收通过。**
-
-软件验证记录见 `docs/validation/2026-11-16-robot14.md`。**编译/仿真通过不等于 14 台实物已经联调通过。**
-
-后续上位机集成验证见 `docs/validation/2026-11-16-robot14-tuning.md`（新的固件已替换旧ASCII汇总）。
+实物验收仍需核对 CAN3、BMS 应答、关节方向与限位、温升及电源联锁。软件回归无法代替台架验收。

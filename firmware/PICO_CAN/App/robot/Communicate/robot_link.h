@@ -14,10 +14,13 @@ enum {
   R14_STOP,
   R14_DISABLE,
   R14_SELECT,
+  R14_MODE,
+  R14_KEEP_DAMPING,
   R14_INFO = 0x81,
   R14_ACK = 0x82,
   R14_STATE = 0x90,
   R14_NODE = 0x91,
+  R14_FSM = 0x92,
   /* Diagnostic-only: stop / SET rejection reason; hosts may ignore it.
      Below R14_STATE so the UART queue does not drop it as telemetry. */
   R14_DEBUG = 0x8F

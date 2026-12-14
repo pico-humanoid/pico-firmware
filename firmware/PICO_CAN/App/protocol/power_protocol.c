@@ -82,6 +82,10 @@ ProtocolResult Power_Parse(const CanFrame *frame, uint8_t device_id,
     } else if (type == 3U) {
         memcpy(state->status03_raw, frame->data, 8);
         state->status03_id = frame->id;
+#if defined(ROBOT_POWER_CURRENT_ID_LOW16) && ROBOT_POWER_CURRENT_ID_LOW16
+        state->total_current_ma = (frame->id & 0xffffU) * 10U;
+        state->total_current_valid = true;
+#endif
         state->temperature_c = frame->data[4];
         if (status_order != BYTE_ORDER_UNCONFIRMED) {
             state->battery_mv = (uint32_t)word(frame->data, status_order) * 10U;

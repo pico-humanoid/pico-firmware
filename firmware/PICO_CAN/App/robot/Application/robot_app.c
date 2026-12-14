@@ -1,19 +1,24 @@
 #include "Application/robot_app.h"
 #include "Communicate/robot_uart.h"
+#include "Peripheral/rc_capture.h"
 #include "FreeRTOS.h"
 #include "cmsis_os2.h"
 #include "task.h"
 #include <string.h>
 typedef struct {
   uint8_t id;
-  bool enable;
+  enum { APP_ENABLE, APP_SET, APP_MODE, APP_KEEP_DAMPING } kind;
+  BoardFsmMode mode;
   uint32_t timestamp;
   RsCommand command;
 } AppRequest;
-static osMessageQueueId_t commands;
+static osMessageQueueId_t commands, host_commands;
+static volatile bool host_transport_fault;
+static uint32_t host_applied, host_rejected, host_faults;
 static MotorNetwork network;
 static DualDeviceReader devices;
 static RobotLink link;
+static RcSwitch rc_switch = {.need_low = true};
 /* Published inspection point for debugger; write via API, never poke state. */
 static RobotSnapshot snapshot;
 static volatile bool ready, stop_requested;
@@ -24,7 +29,7 @@ static bool device_send(void *ctx, const CanFrame *f, uint32_t now) {
 bool Robot_RequestEnable(uint8_t id) {
   if (!ready || id < 1 || id > ROBOT_MOTOR_COUNT)
     return false;
-  AppRequest r = {.id = id, .enable = true, .timestamp = HAL_GetTick()};
+  AppRequest r = {.id = id, .kind = APP_ENABLE, .timestamp = HAL_GetTick()};
   return osMessageQueuePut(commands, &r, 0, 0) == osOK;
 }
 bool Robot_SetCommand(uint8_t id, const RsCommand *c) {
@@ -33,9 +38,44 @@ bool Robot_SetCommand(uint8_t id, const RsCommand *c) {
   CanFrame validation;
   if (!RsMotor_Command(&robot_motor_config[id - 1], c, &validation))
     return false;
-  AppRequest r = {.id = id, .timestamp = HAL_GetTick(), .command = *c};
+  AppRequest r = {.kind = APP_SET, .id = id, .timestamp = HAL_GetTick(), .command = *c};
   return osMessageQueuePut(commands, &r, 0, 0) == osOK;
 }
+bool Robot_RequestMode(BoardFsmMode mode) {
+  if (!ready || (mode != BOARD_FSM_ZERO_TORQUE && mode != BOARD_FSM_DAMPING &&
+                 mode != BOARD_FSM_DEBUG_RESERVED))
+    return false;
+  AppRequest r = {.kind = APP_MODE, .mode = mode, .timestamp = HAL_GetTick()};
+  return osMessageQueuePut(commands, &r, 0, 0) == osOK;
+}
+bool Robot_KeepDamping(void) {
+  if (!ready) return false;
+  AppRequest r = {.kind = APP_KEEP_DAMPING, .timestamp = HAL_GetTick()};
+  return osMessageQueuePut(commands, &r, 0, 0) == osOK;
+}
+void Robot_HostTransportFault(void) { host_transport_fault = true; }
+void Robot_SubmitHostBatch(const RobotHostBatch *batch) {
+  if (ready && !host_transport_fault && osMessageQueuePut(host_commands, batch, 0, 0) != osOK)
+    Robot_HostTransportFault();
+}
+
+/* RobotComm alone arbitrates motor ownership and writes motor targets. */
+static void service_host(uint32_t now) {
+  if (host_transport_fault) {
+    (void)osMessageQueueReset(host_commands);
+    host_transport_fault = false;
+    ++host_faults;
+    if (network.host_controlled)
+      MotorNetwork_StopAllCode(&network, now, MOTOR_STOP_TRANSPORT, 0);
+    return;
+  }
+  RobotHostBatch batch;
+  while (osMessageQueueGet(host_commands, &batch, NULL, 0) == osOK) {
+    if (!link.controlled && MotorNetwork_HostBatch(&network, &batch, now)) ++host_applied;
+    else { ++host_rejected; ++rejected; }
+  }
+}
+
 void Robot_RequestStop(void) { stop_requested = true; }
 bool Robot_GetSnapshot(RobotSnapshot *s) {
   if (!ready || !s)
@@ -47,7 +87,7 @@ bool Robot_GetSnapshot(RobotSnapshot *s) {
 }
 void RobotComm_Task(void *argument) {
   (void)argument;
-  MotorNetwork_Init(&network);
+  _Static_assert(ROBOT_MEMBER_MASK > 0 && ROBOT_MEMBER_MASK <= 0x3fff, "Invalid Robot14 member mask");
   ReaderConfig bms = {.kind = READER_BMS,
                       .power_id = ROBOT_POWER_ID,
                       .bms_rtr_dlc = 0,
@@ -60,7 +100,8 @@ void RobotComm_Task(void *argument) {
   ReaderConfig power = bms;
   power.kind = READER_POWER;
   commands = osMessageQueueNew(32, sizeof(AppRequest), NULL);
-  if (!commands ||
+  host_commands = osMessageQueueNew(8, sizeof(RobotHostBatch), NULL);
+  if (!commands || !host_commands ||
       !DualDeviceReader_InitWithDelay(&devices, &bms, &power, HAL_GetTick(),
                                       3000) ||
       !RobotCan_Start())
@@ -72,9 +113,12 @@ void RobotComm_Task(void *argument) {
                  words[0] ^ words[1] ^ words[2] ^ HAL_GetTick() ^ SysTick->VAL);
   if (!RobotUart_Start())
     Error_Handler();
+  MotorNetwork_Init(&network, HAL_GetTick(), ROBOT_MEMBER_MASK);
+  RcCapture_Start();
   ready = true;
   uint32_t tick = osKernelGetTickCount(), published = 0, stop_generation = 0;
   for (;;) {
+    RcPulse pulse = RcCapture_Read();
     uint32_t now = HAL_GetTick();
     RobotCan_Service(now);
     if (stop_requested) {
@@ -97,15 +141,31 @@ void RobotComm_Task(void *argument) {
       }
     }
     MotorNetwork_CheckSafety(&network, now);
+    RcSwitch_Step(&rc_switch, &network, &pulse, now);
     AppRequest r;
     for (unsigned budget = 0;
          budget < 32 && osMessageQueueGet(commands, &r, NULL, 0) == osOK;
          budget++) {
-      if (now - r.timestamp > ROBOT_COMMAND_LEASE_MS ||
-          !(r.enable
-                ? MotorNetwork_Enable(&network, r.id, now)
-                : MotorNetwork_SetCommand(&network, r.id, &r.command, now)))
+      if (now - r.timestamp > ROBOT_COMMAND_LEASE_MS) {
         rejected++;
+        continue;
+      }
+      bool accepted = false;
+      switch (r.kind) {
+      case APP_ENABLE: accepted = MotorNetwork_Enable(&network, r.id, now); break;
+      case APP_SET: accepted = MotorNetwork_SetCommand(&network, r.id, &r.command, now); break;
+      case APP_MODE: {
+        bool starting_damping = r.mode == BOARD_FSM_DAMPING && network.fsm.target != r.mode;
+        accepted = MotorNetwork_RequestMode(&network, r.mode, MODE_LOCAL, now);
+        if (accepted && starting_damping) network.mode_lease_ms = r.timestamp;
+        break;
+      }
+      case APP_KEEP_DAMPING:
+        accepted = MotorNetwork_KeepDamping(&network, MODE_LOCAL, now);
+        if (accepted) network.mode_lease_ms = r.timestamp;
+        break;
+      }
+      if (!accepted) rejected++;
     }
     if (RobotUart_TakeFault())
       RobotLink_TransportFault(&link, &network, now);
@@ -132,6 +192,7 @@ void RobotComm_Task(void *argument) {
       memcpy(health.can[bus - 1], values, sizeof(values));
     }
     RobotLink_Step(&link, &network, &health, now, RobotUart_Write, NULL);
+    service_host(now);
     /* Detect lease/handshake failure BEFORE dispatching any further controls.
      */
     MotorNetwork_CheckSafety(&network, now);
@@ -140,13 +201,17 @@ void RobotComm_Task(void *argument) {
       stop_generation = network.stop_generation;
     }
     MotorNetwork_Step(&network, now, RobotCan_Send, NULL);
+    HAL_GPIO_WritePin(GPIOA, GPIO_PIN_5, BoardFsm_LedOn(&network.fsm, now) ? GPIO_PIN_SET : GPIO_PIN_RESET);
     DualDeviceReader_Step(&devices, now, device_send, NULL);
-    if (now - published >= 20) {
+    if (now - published >= ROBOT_SNAPSHOT_MS) {
       taskENTER_CRITICAL();
       snapshot.network = network;
       snapshot.devices = devices;
       snapshot.uptime_ms = now;
       snapshot.command_rejected = rejected;
+      snapshot.host_applied = host_applied;
+      snapshot.host_rejected = host_rejected;
+      snapshot.host_transport_faults = host_faults;
       snapshot.task_overruns = overruns;
       for (uint8_t bus = 1; bus <= 3; bus++)
         snapshot.can[bus - 1] = RobotCan_GetStats(bus);

@@ -9,12 +9,21 @@ static void phase(RobotMotor *m, MotorPhase p, uint32_t now) {
   m->phase_ms = now;
   m->next_tx_ms = now;
 }
-void MotorNetwork_Init(MotorNetwork *n) { memset(n, 0, sizeof(*n)); }
+void MotorNetwork_Init(MotorNetwork *n, uint32_t now, uint16_t members) {
+  memset(n, 0, sizeof(*n));
+  BoardFsm_BeginGroup(&n->fsm, now, members, members && !(members & ~0x3fffU));
+  if (n->fsm.state == BOARD_FSM_FAULT)
+    MotorNetwork_StopAllCode(n, now, MOTOR_STOP_FSM_TIMEOUT, 0);
+}
 void MotorNetwork_StopAllCode(MotorNetwork *n, uint32_t now, uint8_t reason,
                               uint8_t motor) {
   if (n->fault_latched)
     return;
   n->fault_latched = true;
+  n->host_controlled = 0;
+  n->disarm_confirmed = false;
+  n->fsm.state = n->fsm.target = BOARD_FSM_FAULT;
+  n->fsm.pending = false;
   n->stop_reason = reason;
   n->stop_motor = motor;
   n->stop_generation++;
@@ -30,25 +39,51 @@ void MotorNetwork_StopAllCode(MotorNetwork *n, uint32_t now, uint8_t reason,
 void MotorNetwork_StopAll(MotorNetwork *n, uint32_t now) {
   MotorNetwork_StopAllCode(n, now, MOTOR_STOP_UNKNOWN, 0);
 }
-bool MotorNetwork_Enable(MotorNetwork *n, uint8_t id, uint32_t now) {
-  if (!n || n->fault_latched || id < 1 || id > ROBOT_MOTOR_COUNT)
-    return false;
-  RobotMotor *m = &n->motors[id - 1];
-  if (m->phase != MOTOR_IDLE || !m->position_seen || !m->velocity_seen ||
-      now - m->position_ms > 500U || now - m->velocity_ms > 500U ||
-      fabsf(m->measured_velocity) > 0.1f ||
-      (m->feedback_seen && m->feedback.faults))
-    return false;
+static bool readings_ready(const RobotMotor *m, uint32_t now) {
+  return m->position_seen && m->velocity_seen && now - m->position_ms <= 500U &&
+         now - m->velocity_ms <= 500U;
+}
+static uint16_t readable(const MotorNetwork *n, uint32_t now) {
+  uint16_t mask = 0;
+  for (unsigned i = 0; i < ROBOT_MOTOR_COUNT; i++)
+    if (readings_ready(&n->motors[i], now))
+      mask |= 1U << i;
+  return mask & n->fsm.required;
+}
+static bool can_enable(const RobotMotor *m, uint32_t now) {
+  return m->phase == MOTOR_IDLE && readings_ready(m, now) &&
+         fabsf(m->measured_velocity) <= 0.1f && !(m->feedback_seen && m->feedback.faults);
+}
+static void start_enable(RobotMotor *m, uint32_t now) {
   m->enable_after_stop = true;
   m->stop_submitted = false;
   m->command = (RsCommand){0};
   phase(m, MOTOR_STOP_WAIT, now);
+}
+bool MotorNetwork_Enable(MotorNetwork *n, uint8_t id, uint32_t now) {
+  if (!n || n->fault_latched || n->host_controlled || id < 1 || id > ROBOT_MOTOR_COUNT)
+    return false;
+  RobotMotor *m = &n->motors[id - 1];
+  if (!(n->fsm.required & (1U << (id - 1))) || n->fsm.pending || !can_enable(m, now))
+    return false;
+  /* Existing explicit single-node tuning entry. Enter DEBUG only from a
+     standby group whose expected nodes still have fresh readbacks. */
+  if (!n->rc_owns_modes && n->fsm.state == BOARD_FSM_ZERO_TORQUE && readable(n, now) == n->fsm.required) {
+    BoardFsm_Request(&n->fsm, BOARD_FSM_DEBUG_RESERVED, now);
+    BoardFsm_Step(&n->fsm, now, readable(n, now));
+  }
+  if (n->fsm.state != BOARD_FSM_DEBUG_RESERVED)
+    return false;
+  n->disarm_confirmed = false;
+  start_enable(m, now);
   return true;
 }
 bool MotorNetwork_Disable(MotorNetwork *n, uint8_t id, uint32_t now) {
-  if (!n || n->fault_latched || id < 1 || id > ROBOT_MOTOR_COUNT)
+  if (!n || n->fault_latched || n->host_controlled || id < 1 || id > ROBOT_MOTOR_COUNT)
     return false;
   RobotMotor *m = &n->motors[id - 1];
+  if (n->fsm.target == BOARD_FSM_DAMPING)
+    return MotorNetwork_RequestMode(n, BOARD_FSM_ZERO_TORQUE, n->mode_source, now);
   if (m->phase == MOTOR_IDLE)
     return true;
   n->stop_generation++; /* Cancel any in-flight control before normal disable.
@@ -59,11 +94,10 @@ bool MotorNetwork_Disable(MotorNetwork *n, uint8_t id, uint32_t now) {
   phase(m, MOTOR_STOP_WAIT, now);
   return true;
 }
-bool MotorNetwork_SetCommand(MotorNetwork *n, uint8_t id, const RsCommand *c,
-                             uint32_t now) {
+static bool command_allowed(const MotorNetwork *n, uint8_t id, const RsCommand *c) {
   if (!n || n->fault_latched || id < 1 || id > ROBOT_MOTOR_COUNT || !c)
     return false;
-  RobotMotor *m = &n->motors[id - 1];
+  const RobotMotor *m = &n->motors[id - 1];
   CanFrame f;
   if (m->phase != MOTOR_ACTIVE ||
       !RsMotor_Command(&robot_motor_config[id - 1], c, &f))
@@ -74,12 +108,130 @@ bool MotorNetwork_SetCommand(MotorNetwork *n, uint8_t id, const RsCommand *c,
   float effort = fabsf(c->torque) +
                  c->kp * fabsf(c->position - m->feedback.position) +
                  c->kd * fabsf(c->velocity - m->feedback.velocity);
-  if (effort > 2.0f)
-    return false;
+  return effort <= 2.0f;
+}
+static bool set_command(MotorNetwork *n, uint8_t id, const RsCommand *c, uint32_t now) {
+  if (!command_allowed(n, id, c)) return false;
+  RobotMotor *m = &n->motors[id - 1];
   m->command = *c;
   m->command_ms = now;
   return true;
 }
+bool MotorNetwork_SetCommand(MotorNetwork *n, uint8_t id, const RsCommand *c,
+                             uint32_t now) {
+  return n && !n->host_controlled && !n->fsm.pending && n->fsm.state == BOARD_FSM_DEBUG_RESERVED &&
+         set_command(n, id, c, now);
+}
+
+/* Bipolar uint16 has two adjacent codes around zero. Allow only those
+   codes during the existing stop/mode/watchdog/enable handshake. */
+static bool host_neutral(const RsCommand *c) {
+  return c->kp == 0 && c->kd == 0 && fabsf(c->position) < 0.00020f &&
+         fabsf(c->velocity) < 0.00021f && fabsf(c->torque) < 0.00022f;
+}
+
+bool MotorNetwork_HostBatch(MotorNetwork *n, const RobotHostBatch *b, uint32_t now) {
+  if (!n || !b || !b->mask || (b->mask & ~n->fsm.required) || n->fault_latched ||
+      n->fsm.pending || n->fsm.state != BOARD_FSM_DEBUG_RESERVED ||
+      now - b->received_ms > ROBOT_COMMAND_LEASE_MS ||
+      now - b->received_ms > now - n->fsm.entered_ms)
+    return false;
+  bool arming = n->host_controlled == 0;
+  if (!arming && (b->mask & ~n->host_controlled)) return false;
+  for (unsigned i = 0; i < ROBOT_MOTOR_COUNT; ++i) {
+    const RobotMotor *m = &n->motors[i];
+    if ((n->host_controlled & (1U << i)) && now - m->command_ms > ROBOT_COMMAND_LEASE_MS) {
+      MotorNetwork_StopAllCode(n, now, MOTOR_STOP_HOST_LEASE, i + 1);
+      return false;
+    }
+    /* No implicit takeover of R14/local motors, including in-flight enables. */
+    if (arming && m->phase != MOTOR_IDLE) return false;
+    if (!(b->mask & (1U << i))) continue;
+    if (arming) {
+      if (!can_enable(m, now) || !host_neutral(&b->motor[i])) return false;
+    } else if (m->phase == MOTOR_ACTIVE) {
+      if (!m->feedback_seen || now - m->feedback_ms > ROBOT_FEEDBACK_TIMEOUT_MS ||
+          !command_allowed(n, i + 1, &b->motor[i])) return false;
+    } else if (!m->enable_after_stop || !host_neutral(&b->motor[i])) {
+      return false;
+    }
+  }
+  /* All targets passed, and RobotComm is the sole writer. */
+  for (unsigned i = 0; i < ROBOT_MOTOR_COUNT; ++i) {
+    if (!(b->mask & (1U << i))) continue;
+    RobotMotor *m = &n->motors[i];
+    if (arming) start_enable(m, now);
+    else if (m->phase == MOTOR_ACTIVE) m->command = b->motor[i];
+    m->command_ms = b->received_ms;
+  }
+  if (arming) {
+    n->disarm_confirmed = false;
+    n->host_controlled = b->mask;
+  }
+  return true;
+}
+
+bool MotorNetwork_KeepDamping(MotorNetwork *n, RobotModeSource source, uint32_t now) {
+  if (!n || n->fault_latched || n->fsm.target != BOARD_FSM_DAMPING ||
+      n->mode_source != source)
+    return false;
+  if (now - n->mode_lease_ms > ROBOT_COMMAND_LEASE_MS) {
+    MotorNetwork_StopAllCode(n, now, MOTOR_STOP_COMMAND_AGE, 0);
+    return false;
+  }
+  n->mode_lease_ms = now;
+  return true;
+}
+
+bool MotorNetwork_RequestMode(MotorNetwork *n, BoardFsmMode mode, RobotModeSource source,
+                              uint32_t now) {
+  if (!n || n->fault_latched || n->fsm.state == BOARD_FSM_SELF_CHECK ||
+      (n->rc_owns_modes && source != MODE_RC && mode != BOARD_FSM_ZERO_TORQUE) ||
+      (mode != BOARD_FSM_ZERO_TORQUE && mode != BOARD_FSM_DAMPING &&
+       mode != BOARD_FSM_DEBUG_RESERVED))
+    return false;
+  BoardFsm *fsm = &n->fsm;
+  if (fsm->target == BOARD_FSM_DAMPING && now - n->mode_lease_ms > ROBOT_COMMAND_LEASE_MS) {
+    MotorNetwork_StopAllCode(n, now, MOTOR_STOP_COMMAND_AGE, 0);
+    return false;
+  }
+  if (fsm->target == mode &&
+      (mode != BOARD_FSM_ZERO_TORQUE || fsm->pending || n->disarm_confirmed))
+    return mode != BOARD_FSM_DAMPING || n->mode_source == source;
+  if (fsm->pending && mode != BOARD_FSM_ZERO_TORQUE)
+    return false;
+  if (mode == BOARD_FSM_DAMPING) {
+    for (unsigned i = 0; i < ROBOT_MOTOR_COUNT; i++)
+      if ((fsm->required & (1U << i)) && !can_enable(&n->motors[i], now))
+        return false;
+  }
+  /* ZERO may interrupt arming. The previous confirmed state can already be
+     ZERO in this case, but each member must now confirm a fresh stop. */
+  if (mode == BOARD_FSM_ZERO_TORQUE)
+    BoardFsm_RequestDisarm(fsm, now);
+  else if (BoardFsm_Request(fsm, mode, now) != BOARD_FSM_ACCEPTED)
+    return false;
+  n->stop_generation++;
+  n->disarm_confirmed = false;
+  n->host_controlled = 0;
+  n->damping_sent = 0;
+  n->mode_source = source;
+  n->mode_lease_ms = now;
+  for (unsigned i = 0; i < ROBOT_MOTOR_COUNT; i++) {
+    if (!(fsm->required & (1U << i)))
+      continue;
+    RobotMotor *m = &n->motors[i];
+    if (mode == BOARD_FSM_DAMPING)
+      start_enable(m, now);
+    else {
+      m->enable_after_stop = m->stop_submitted = false;
+      m->command = (RsCommand){0};
+      phase(m, MOTOR_STOP_WAIT, now);
+    }
+  }
+  return true;
+}
+
 void MotorNetwork_OnFrame(MotorNetwork *n, uint8_t bus, const CanFrame *f) {
   if (!n || !f || !f->extended || f->remote || !CanFrame_IsValid(f))
     return;
@@ -104,15 +256,32 @@ void MotorNetwork_OnFrame(MotorNetwork *n, uint8_t bus, const CanFrame *f) {
         n->stop_pending &= (uint16_t) ~(1U << (id - 1));
       return;
     }
-    if (m->phase == MOTOR_STOP_WAIT && m->stop_submitted && fb.mode == 0 &&
-        due(now, m->stop_sent_ms))
+    bool group_disarm = n->fsm.pending && (n->fsm.target == BOARD_FSM_ZERO_TORQUE ||
+                                           n->fsm.target == BOARD_FSM_DEBUG_RESERVED);
+    /* At millisecond resolution an older frame may share the submit timestamp.
+       Keep retrying the stop until a later frame confirms this group request. */
+    bool stopped = m->stop_submitted && fb.mode == 0 && due(now, m->stop_sent_ms) &&
+                   (!group_disarm || now != m->stop_sent_ms);
+    if (m->phase == MOTOR_STOP_WAIT && stopped)
       phase(m, m->enable_after_stop ? MOTOR_MODE_WRITE : MOTOR_IDLE, now);
     else if (m->phase == MOTOR_ENABLE_WAIT && fb.mode == 2 &&
              due(now, m->phase_ms)) {
       phase(m, MOTOR_ACTIVE, now);
-      m->command_ms = now;
+      if (!(n->host_controlled & (1U << (id - 1)))) m->command_ms = now;
     } else if (m->phase == MOTOR_ACTIVE && fb.mode != 2)
       MotorNetwork_StopAll(n, now);
+    uint16_t bit = 1U << (id - 1);
+    if (n->fsm.pending && n->fsm.state != BOARD_FSM_SELF_CHECK && !n->fault_latched) {
+      bool confirmed = n->fsm.target == BOARD_FSM_DAMPING
+          ? (n->damping_sent & bit) && fb.mode == 2 &&
+            (int32_t)(now - n->damping_sent_ms[id - 1]) > 0
+          : stopped && m->phase == MOTOR_IDLE;
+      if (confirmed) {
+        BoardFsm_Step(&n->fsm, now, bit);
+        if (!n->fsm.pending && n->fsm.state == BOARD_FSM_ZERO_TORQUE)
+          n->disarm_confirmed = true;
+      }
+    }
     return;
   }
   if ((f->id >> 24) == 21U && (uint8_t)f->id == ROBOT_HOST_ID && f->dlc == 8) {
@@ -211,6 +380,11 @@ static bool send_motor(MotorNetwork *n, unsigned i, uint32_t now,
     m->stop_sent_ms = now;
     m->stop_submitted = true;
   }
+  if (m->phase == MOTOR_ACTIVE && n->fsm.target == BOARD_FSM_DAMPING &&
+      !(n->damping_sent & (1U << i))) {
+    n->damping_sent |= 1U << i;
+    n->damping_sent_ms[i] = now;
+  }
   if (next != m->phase)
     phase(m, next, now);
   m->next_tx_ms =
@@ -218,10 +392,39 @@ static bool send_motor(MotorNetwork *n, unsigned i, uint32_t now,
   return true;
 }
 void MotorNetwork_CheckSafety(MotorNetwork *n, uint32_t now) {
-  if (!n)
+  if (!n || n->fault_latched)
     return;
+  if (n->fsm.pending) {
+    /* Startup checks a current sample set. Transition ACKs are separate events. */
+    if (n->fsm.state == BOARD_FSM_SELF_CHECK)
+      n->fsm.acks = readable(n, now);
+    BoardFsm_Step(&n->fsm, now, 0);
+  }
+  if (n->fsm.state == BOARD_FSM_FAULT) {
+    MotorNetwork_StopAllCode(n, now, MOTOR_STOP_FSM_TIMEOUT, 0);
+    return;
+  }
+  if (n->fsm.target == BOARD_FSM_DAMPING) {
+    if (now - n->mode_lease_ms > ROBOT_COMMAND_LEASE_MS) {
+      MotorNetwork_StopAllCode(n, now, MOTOR_STOP_COMMAND_AGE, 0);
+      return;
+    }
+    const RsCommand damping = {.kd = 0.60f};
+    for (unsigned i = 0; i < ROBOT_MOTOR_COUNT; i++) {
+      if ((n->fsm.required & (1U << i)) && n->motors[i].phase == MOTOR_ACTIVE &&
+          (n->motors[i].command_ms != n->mode_lease_ms || n->motors[i].command.kd != damping.kd) &&
+          !set_command(n, i + 1, &damping, n->mode_lease_ms)) {
+        MotorNetwork_StopAllCode(n, now, MOTOR_STOP_EFFORT, i + 1);
+        return;
+      }
+    }
+  }
   for (unsigned i = 0; i < ROBOT_MOTOR_COUNT; i++) {
     RobotMotor *m = &n->motors[i];
+    if ((n->host_controlled & (1U << i)) && now - m->command_ms > ROBOT_COMMAND_LEASE_MS) {
+      MotorNetwork_StopAllCode(n, now, MOTOR_STOP_HOST_LEASE, i + 1);
+      return;
+    }
     if (m->phase == MOTOR_ACTIVE) {
       bool stale_feedback = !m->feedback_seen ||
                             now - m->feedback_ms > ROBOT_FEEDBACK_TIMEOUT_MS;

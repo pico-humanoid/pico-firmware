@@ -50,7 +50,24 @@ void HAL_NVIC_DisableIRQ(IRQn_Type irq) { irq_enabled[irq] = false; }
 void HAL_FDCAN_IRQHandler(FDCAN_HandleTypeDef *handle) { last_irq = handle; }
 void HAL_IncTick(void) { }
 
+#ifdef PICO_ROBOT14
+UART_HandleTypeDef hlpuart1, huart1;
+DMA_HandleTypeDef hdma_usart1_rx, hdma_usart1_tx;
+static UART_HandleTypeDef *uart_irq;
+static DMA_HandleTypeDef *dma_irq;
+void HAL_UART_IRQHandler(UART_HandleTypeDef *uart) { uart_irq = uart; }
+void HAL_DMA_IRQHandler(DMA_HandleTypeDef *dma) { dma_irq = dma; }
+#endif
+
 int main(void) {
+#ifdef PICO_ROBOT14
+    USART1_IRQHandler();
+    CHECK(uart_irq == &huart1);
+    DMA1_Channel1_IRQHandler();
+    CHECK(dma_irq == &hdma_usart1_rx);
+    DMA1_Channel2_IRQHandler();
+    CHECK(dma_irq == &hdma_usart1_tx);
+#endif
     MX_FDCAN1_Init();
     CHECK(hfdcan1.Instance == FDCAN1 && hfdcan1.Init.Mode == EXPECT_CAN1_MODE);
 #ifdef PICO_ROBOT14
@@ -93,7 +110,7 @@ int main(void) {
     return 0;
 }
 
-#ifdef PICO_ROBOT14
-UART_HandleTypeDef hlpuart1;
-void HAL_UART_IRQHandler(UART_HandleTypeDef *h) { (void)h; }
+#if defined(PICO_TEST_CAN2)
+/* Robot14 routes the timer IRQ; hardware capture itself is outside this test. */
+void RcCapture_IRQHandler(void) {}
 #endif

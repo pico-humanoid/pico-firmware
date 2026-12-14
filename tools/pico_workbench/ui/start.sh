@@ -2,9 +2,6 @@
 set -euo pipefail
 ui_dir="$(cd -- "$(dirname -- "$0")" && pwd)"
 project_dir="$(dirname -- "$ui_dir")"
-if [[ -x "$project_dir/../PICOConsole" ]]; then
-  exec "$project_dir/../PICOConsole" "$@"
-fi
 tools_root="$(printenv PICO_TOOLS_ROOT || true)"
 if [[ -z "$tools_root" ]]; then tools_root="$(dirname -- "$(dirname -- "$project_dir")")/STM32Tools/ubuntu"; fi
 if [[ -x "$tools_root/python-env/bin/python" ]]; then

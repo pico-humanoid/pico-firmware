@@ -19,11 +19,7 @@ static RobotBus buses[3];
    build can swap the two physical FDCAN instances while keeping the logical
    topology (and therefore the host protocol) unchanged. */
 static FDCAN_HandleTypeDef *bus_hal(unsigned index) {
-#if PICO_ROBOT_SWAP_CAN12
-  static FDCAN_HandleTypeDef *const map[3] = {&hfdcan2, &hfdcan1, &hfdcan3};
-#else
   static FDCAN_HandleTypeDef *const map[3] = {&hfdcan1, &hfdcan2, &hfdcan3};
-#endif
   return map[index];
 }
 static RobotBus *get(uint8_t bus) {

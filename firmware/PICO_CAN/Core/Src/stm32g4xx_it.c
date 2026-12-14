@@ -20,7 +20,7 @@
 /* Includes ------------------------------------------------------------------*/
 #include "main.h"
 #include "stm32g4xx_it.h"
-#if defined(PICO_MOTOR_ENABLE) || defined(PICO_ROBOT14)
+#if defined(PICO_ROBOT14)
 #include "usart.h"
 #endif
 /* Private includes ----------------------------------------------------------*/
@@ -239,8 +239,18 @@ void FDCAN3_IT0_IRQHandler(void)
   HAL_FDCAN_IRQHandler(&hfdcan3);
 }
 
+#if defined(PICO_ROBOT14)
+void USART1_IRQHandler(void) { HAL_UART_IRQHandler(&huart1); }
+void DMA1_Channel1_IRQHandler(void) { HAL_DMA_IRQHandler(&hdma_usart1_rx); }
+void DMA1_Channel2_IRQHandler(void) { HAL_DMA_IRQHandler(&hdma_usart1_tx); }
+#endif
+
 /* USER CODE BEGIN 1 */
-#if defined(PICO_MOTOR_ENABLE) || defined(PICO_ROBOT14)
+#if defined(PICO_ROBOT14) || defined(PICO_RC_BENCH)
+void RcCapture_IRQHandler(void);
+void TIM2_IRQHandler(void){RcCapture_IRQHandler();}
+#endif
+#if defined(PICO_ROBOT14)
 void LPUART1_IRQHandler(void){HAL_UART_IRQHandler(&hlpuart1);}
 #endif
 

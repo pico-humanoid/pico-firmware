@@ -10,8 +10,11 @@ void MX_FREERTOS_Init(void) {
       .name = "RobotComm", .priority = osPriorityHigh, .stack_size = 4096};
   const osThreadAttr_t telemetry = {
       .name = "Telemetry", .priority = osPriorityNormal, .stack_size = 2048};
+  const osThreadAttr_t host = {
+      .name = "HostComm", .priority = osPriorityAboveNormal, .stack_size = 2560};
   if (!osThreadNew(RobotComm_Task, NULL, &comm) ||
-      !osThreadNew(RobotTelemetry_Task, NULL, &telemetry))
+      !osThreadNew(RobotTelemetry_Task, NULL, &telemetry) ||
+      !osThreadNew(RobotHost_Task, NULL, &host))
     Error_Handler();
 }
 void vApplicationStackOverflowHook(TaskHandle_t task, char *name) {

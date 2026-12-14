@@ -25,7 +25,27 @@ class RobotConfig(unittest.TestCase):
     def test_pins_and_rtos(self):
         for pin,signal in (('PA11','FDCAN1_RX'),('PA12','FDCAN1_TX'),('PB12','FDCAN2_RX'),('PB13','FDCAN2_TX'),('PA8','FDCAN3_RX'),('PA15','FDCAN3_TX')):
             self.assertEqual(D[pin+'.Signal'],signal)
+        self.assertEqual(D['PA0.Signal'], 'S_TIM2_CH1')
+        self.assertEqual(D['PA1.Signal'], 'S_TIM2_CH2')
+        self.assertEqual(D['TIM2.Prescaler'], '159')
+        self.assertEqual(D['TIM2.Period'], '4294967295')
+        self.assertEqual(D['TIM2.ICPolarity_CH1'], 'TIM_INPUTCHANNELPOLARITY_BOTHEDGE')
+        self.assertEqual(D['TIM2.ICPolarity_CH2'], 'TIM_INPUTCHANNELPOLARITY_BOTHEDGE')
         self.assertEqual(D['LPUART1.BaudRate'],'115200')
+        self.assertEqual(D['PA9.Signal'], 'USART1_TX')
+        self.assertEqual(D['PA10.Signal'], 'USART1_RX')
+        self.assertEqual(D['USART1.BaudRate'], '921600')
+        self.assertEqual(D['USART1.VirtualMode-Asynchronous'], 'VM_ASYNC')
+        for request, slot, channel, mode, direction in (
+                ('USART1_RX', 0, 1, 'DMA_CIRCULAR', 'DMA_PERIPH_TO_MEMORY'),
+                ('USART1_TX', 1, 2, 'DMA_NORMAL', 'DMA_MEMORY_TO_PERIPH')):
+            prefix = f'Dma.{request}.{slot}.'
+            self.assertEqual(D[f'Dma.Request{slot}'], request)
+            self.assertEqual(D[prefix + 'Instance'], f'DMA1_Channel{channel}')
+            self.assertEqual(D[prefix + 'Mode'], mode)
+            self.assertEqual(D[prefix + 'Direction'], direction)
+        for irq in ('USART1', 'DMA1_Channel1', 'DMA1_Channel2'):
+            self.assertEqual(D[f'NVIC.{irq}_IRQn'].split(r'\:')[:2], ['true', '5'])
         self.assertEqual(D['NVIC.LPUART1_IRQn'].split('\\:')[1],'5')
         self.assertEqual(D['NVIC.TimeBaseIP'],'TIM6')
         self.assertEqual(D['NVIC.TimeBase'],'TIM6_DAC_IRQn')
@@ -33,5 +53,6 @@ class RobotConfig(unittest.TestCase):
             self.assertEqual(D['FREERTOS.'+key],value)
         self.assertIn('RobotComm,40,1024,RobotComm_Task,As external',D['FREERTOS.Tasks01'])
         self.assertIn('Telemetry,24,512,RobotTelemetry_Task,As external',D['FREERTOS.Tasks01'])
+        self.assertIn('HostComm,32,640,RobotHost_Task,As external',D['FREERTOS.Tasks01'])
 
 if __name__=='__main__': unittest.main()

@@ -1,12 +1,5 @@
-# Preserve the imported project's original bytes, including Windows line endings.
-firmware/PICO_CAN/** -text
-logs/** -text
-archives/*.zip binary
+# Preserve CubeMX line endings.
+firmware/PICO_CAN/** -text whitespace=cr-at-eol
+*.sh text eol=lf
 *.elf binary
 *.bin binary
-
-# Preserve official upstream bytes and raw experiment evidence.
-firmware/PICO_CAN/App/vendor/robstride_spc/upstream/** -text
-logs/2026-11-14/** -text
-
-*.sh text eol=lf
