@@ -2,7 +2,9 @@
 
 [PICO-Humanoid](https://pico-humanoid.github.io/) 的固件子项目，负责关节、电池 BMS、电源板的 CAN 通信，以及设备状态、运行管理和上下位机接口。
 
-当前验证平台：**NUCLEO-G474RE + SN65HVD230 + USB-CAN-A**。仓库更新日期：2026-12-08。
+当前验证平台：**NUCLEO-G474RE + SN65HVD230 + USB-CAN-A**。仓库更新于 2026-12-17。
+
+**[下载开发控制台 2026.12.17](https://github.com/pico-humanoid/pico-firmware/releases/tag/desktop-v2026.12.17)** · [使用说明](docs/desktop-workbench.md) · [九项任务进度](docs/firmware-development.md) · [三电机验证记录](docs/validation/2026-12-15.md)
 
 ## 当前进展与时间线
 
@@ -19,8 +21,11 @@
 | 2026-11-14 Windows 发布 | 用户提供的2026-11-14 Windows-x64快照；[发布下载](https://github.com/pico-humanoid/pico-firmware/releases/tag/desktop-v2026.11.14)，不能在Ubuntu上运行；Ubuntu见下方独立发行包 |
 | 2026-12-06 板端 PID 实板联调 | STM32G474、USB 与 Ubuntu ROS 2 验证模式、心跳失能和有限／连续行程。电机为板端模拟模型。见[通信协议与验收说明](docs/pid-sim-ros2-protocol.md) |
 | 2026-12-08 开发控制台 | [Windows x64 和 Ubuntu 24.04 x86_64 发布](https://github.com/pico-humanoid/pico-firmware/releases/tag/desktop-v2026.12.08)，包含 PID3、实体 MCU 与 UART 279 字节实验 |
+| 2026-12-14 固件集成 | 集成 zjy 的 RcBench、Robot14 和 CH5 遥控输入。新增 PB1、PB2 指示灯与 PB0 蜂鸣器状态提示 |
+| 2026-12-15 单腿三电机实测 | CAN2 上 ID 1、2、4 通过自检和整组阻尼验证。完成三档 Kd 回读、切换及停机确认，见[测试摘要](docs/validation/2026-12-15.md) |
+| 2026-12-17 控制台发布 | 更新实验中心、接线图和故障诊断，保留单板、三台、七台和十四台入口。七台与十四台整组实机验收待完成 |
 
-当前电机实验使用CAN1（PA12 TX / PA11 RX，1Mbps）；10P ID1、00 ID2。BMS/电源板独立实验与电机链路分别记录。历史失败日志保留，不用软件PASS覆盖原始数据。
+单腿三电机实验使用 CAN2，RS00 为 ID 1、2，RS10P 为 ID 4。早期 CAN1 双机实验使用 RS10P ID 1 和 RS00 ID 2。请按所选实验核对总线与编号。
 
 ## 子模块与文档
 
@@ -42,7 +47,7 @@
 
 ## 工程与日志下载
 
-- **[桌面开发控制台与日志查看器](docs/desktop-workbench.md)** · [Windows x64 / Ubuntu 24.04 x86_64 下载](https://github.com/pico-humanoid/pico-firmware/releases/tag/desktop-v2026.12.08) · [PID / ROS 2 通信协议](docs/pid-sim-ros2-protocol.md)。
+- **[桌面开发控制台与日志查看器](docs/desktop-workbench.md)** · [Windows x64 / Ubuntu 24.04 x86_64 下载](https://github.com/pico-humanoid/pico-firmware/releases/tag/desktop-v2026.12.17) · [PID / ROS 2 通信协议](docs/pid-sim-ros2-protocol.md)。
 
 - [完整原始工程 ZIP](archives/PICO_CAN_20261027.zip) · [已展开源码](firmware/PICO_CAN/) · [六个烧录文件](firmware/PICO_CAN/IMPORT.md#六个原始固件文件)
 - [本轮原始日志](logs/2026-10-27/) · [全部历史日志索引](docs/validation/log-archive.md)

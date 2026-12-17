@@ -1,5 +1,6 @@
 # 程序入口与验证范围
 
+- [2026.12.17 控制台源码](https://github.com/pico-humanoid/pico-firmware/tree/desktop-2026-12-17/tools/pico_workbench) · [下载与使用](desktop-workbench.md)。单腿三电机使用 Robot14-FSM3，单板遥控验证使用 RcBench。
 - [固件App源码](../firmware/PICO_CAN/App/)：基础CAN、设备只读、单机启停/速度/位置、停机诊断、双机独立与共同时间轴、交互跟踪。
 - [控制台与日志查看器](../tools/pico_workbench/ui/)：native.py、log_viewer.py。
 - [交互跟踪](Motor_Tuning.md)：motor_tuning.py、tuning_scope.py；单机RS10P/RS00与双机Motors-Tuning。

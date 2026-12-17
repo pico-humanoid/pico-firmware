@@ -4,8 +4,9 @@ PICO-Humanoid 固件负责关节、电池 BMS 和电源板通信、设备状态�
 
 ## 最新开发控制台
 
-**2026.12.08** 版适用于 Windows x64 和 Ubuntu 24.04 x86_64。包含 CAN 验证、单机和双机调试、日志查看，以及「上位机联调」中的 PID 模拟电机、实体 MCU 和 UART 279 字节实验。
+**2026.12.17** 版适用于 Windows x64 和 Ubuntu 24.04 x86_64。新增单腿三电机状态机、整组阻尼调节、CH5 接线图和串口故障细分。保留 CAN 验证、单机和双机调试、日志查看，以及「上位机联调」中的 PID 模拟电机、实体 MCU 和 UART 279 字节实验。
 
+- [九项开发任务进度](firmware-development.md) · [单腿三电机实测](validation/2026-12-15.md)
 - [开发控制台下载与使用说明](desktop-workbench.md)
 - [PID 模拟电机与 ROS 2 通信协议](pid-sim-ros2-protocol.md)
 

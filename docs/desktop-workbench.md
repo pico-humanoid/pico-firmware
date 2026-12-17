@@ -1,11 +1,33 @@
-# PICO 桌面开发控制台 2026.12.08
+# PICO 桌面开发控制台 2026.12.17
 
 | 平台 | 下载 | 启动 |
 | --- | --- | --- |
-| Windows x64 | [ZIP](https://github.com/pico-humanoid/pico-firmware/releases/download/desktop-v2026.12.08/PICO-Workbench-Windows-x64.zip) | 解压后运行「打开开发控制台.cmd」 |
-| Ubuntu 24.04 x86_64 | [tar.gz](https://github.com/pico-humanoid/pico-firmware/releases/download/desktop-v2026.12.08/PICO-Workbench-Ubuntu-24.04-x86_64.tar.gz) | 解压后运行 `bash 打开开发控制台.sh` |
+| Windows x64 | [ZIP](https://github.com/pico-humanoid/pico-firmware/releases/download/desktop-v2026.12.17/PICO-Workbench-Windows-x64.zip) | 解压后运行「打开开发控制台.cmd」 |
+| Ubuntu 24.04 x86_64 | [tar.gz](https://github.com/pico-humanoid/pico-firmware/releases/download/desktop-v2026.12.17/PICO-Workbench-Ubuntu-24.04-x86_64.tar.gz) | 解压后运行 `bash 打开开发控制台.sh` |
 
-[完整发布说明与 SHA-256 校验文件](https://github.com/pico-humanoid/pico-firmware/releases/tag/desktop-v2026.12.08)
+[完整发布说明与 SHA-256 校验文件](https://github.com/pico-humanoid/pico-firmware/releases/tag/desktop-v2026.12.17)
+
+[本版源码](https://github.com/pico-humanoid/pico-firmware/tree/desktop-2026-12-17/tools/pico_workbench) · [实机验证记录](validation/2026-12-15.md) · [上一版 2026.12.08](https://github.com/pico-humanoid/pico-firmware/releases/tag/desktop-v2026.12.08)
+
+本版集成 [zjy 12 月 14 日固件](https://github.com/pico-humanoid/pico-firmware/commit/ab493aad4ab73e7d3131194c38a66a42839273e6)，更新实验中心、状态机、CH5 接线图和单腿三电机实验。保留单板、单机、双机、七电机、十四电机和 PID 模拟实验。已移除独立的四电机联调配置。
+
+## 启动与使用
+
+完整解压到可写目录。Ubuntu 24.04 x86_64 运行 `bash 打开开发控制台.sh`，Windows x64 双击「打开开发控制台.cmd」。运行环境和源码随包提供，编译和烧录工具以包内 `bundle.json` 为准。ROS 2 PID 模拟实验需另行配置 Ubuntu 和 ROS 2 Jazzy。
+
+1. 无电机测试选「状态机单板验证」或 `RcBench`。CH5 信号接 PA0，接收机与控制板共地。PB1、PB2 分别接绿灯和红灯，PB0 接蜂鸣器。
+2. 实机实验进入「实验中心 → 保护验证 → 单腿三电机状态机」。CAN2 上的 RS00 使用 ID 1、2，RS10P 使用 ID 4。请先支撑机构，准备独立急停。烧录时断开电机动力电源，遥控 B 置 0 档。
+3. 使用窗口左上角「编译固件」「烧录固件」。上电自检要求 900 ms 内收到全部成员的有效反馈。若先给 MCU 上电导致自检超时，排除故障并确认安全后再复位。连接后核对成员掩码 `0x000B`。
+4. 三台静止且处于零力矩待机时，用「应用 Kd」设置整组阻尼系数。等板端回读再切换阻尼。范围 0.00–0.80，步长 0.05，复位恢复 0.60。Kd 为零时无阻尼力矩。零力矩和阻尼均不能保持重力负载。
+5. CH5 在 0 档稳定后接管模式，1 档会使能三台进入阻尼，2 档为调试预留。故障锁定后查看停机码和未确认成员，排除故障再复位。
+
+## 已验证范围
+
+- 12 月 15 日 CAN2 三台实机完成自检、零力矩待机、整组阻尼、Kd 回读与停机确认。最后一轮约 186 秒，记录到 0.60、0.10、0.65 三种设定，结束时收到停机请求，待确认掩码归零。此前串口接收错误已增加诊断与 FIFO 缓冲，长期稳定性仍需验证。
+- 本地 Ubuntu 验证覆盖 211 项控制台测试、18 项 zjy 固件主机测试、冻结程序自检和九种 ARM 固件构建。没有用发布包驱动实物电机。
+- 七台和十四台整组实机、关节标定、位置保持、真实关节 ROS 2 联调及站立控制仍待验证。PID 实验使用模拟电机。
+
+## PID 模拟实验
 
 「实验中心 → 上位机联调」提供板端 PID 模拟电机、实体 MCU 替代虚拟 MCU 和 UART 279 字节收发验证。G474 以 200 Hz 运行位置 PID、速度 PI、完整 MIT、零力矩或阻尼控制与电机模型，以 20 Hz 上报板端状态。Ubuntu 的 PID 实验使用 ROS 2 Jazzy。ROS 2 串口桥将话题消息转换为 TinyFrame，经 ST-LINK USB 传输。[PID 模拟电机与 ROS 2 通信协议](pid-sim-ros2-protocol.md)
 
