@@ -8,6 +8,9 @@ on:
       - 'tools/pico_workbench/**'
       - '.github/workflows/desktop-release.yml'
 
+env:
+  PYTHONUTF8: "1"
+
 permissions:
   contents: write
 

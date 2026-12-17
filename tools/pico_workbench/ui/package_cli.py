@@ -47,6 +47,13 @@ def self_test():
     panel.window.withdraw()
     assert panel.kd_apply.instate(['disabled'])
     panel.close()
+    desktop.action_buttons['leg3'].invoke()
+    panel = desktop.robot14_panel
+    panel.window.withdraw()
+    assert panel.ids == (1, 2, 4) and panel.mask == 0x000B
+    assert panel.worker is None and panel.kd_apply.instate(['disabled'])
+    assert tools.project_dir('Robot14-FSM3').joinpath('App/robot/Modules/motor_network.c').is_file()
+    panel.close()
     desktop.action_buttons['dual_tuning'].invoke()
     dual=desktop.motor_panel;dual.window.withdraw()
     assert dual.dual() and len(dual.scope_panes.panes())==2
@@ -71,7 +78,7 @@ def self_test():
         viewer.close()
     root.destroy()
     return {"result": "PASS", "project": str(tools.ROOT), "profiles": len(profiles),
-            "checks": ["native_console", "native_log_viewer", "grouped_experiment_center", "live_trajectory_and_log_tabs", "seven_motor_kd_and_removed_diagnostic", "main_buttons_open_tuning_single_and_dual_speed", "CSV_and_comment_parsing", "units", "zero_error_counters", "portable_project", "VS_Code_build_command"]}
+            "checks": ["native_console", "single_leg_can2_124", "native_log_viewer", "grouped_experiment_center", "live_trajectory_and_log_tabs", "seven_motor_kd_and_removed_diagnostic", "main_buttons_open_tuning_single_and_dual_speed", "CSV_and_comment_parsing", "units", "zero_error_counters", "portable_project", "VS_Code_build_command"]}
 
 
 def main():
