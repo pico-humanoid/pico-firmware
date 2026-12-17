@@ -68,8 +68,9 @@ class RosInspector:
         self.selected=tk.StringVar(value='全部');self.last_graph=0
         stamp=datetime.now().strftime('%Y%m%d-%H%M%S-%f')
         self.path=owner.csv_path.parent/f'ros2_{stamp}.jsonl';self.file=self.path.open('w')
+        import lab_style as lab
+        lab.header(self.root,'ROS 2 通信观察','只读  /  DDS')
         outer=ttk.Frame(self.root,padding=12);outer.pack(fill='both',expand=True)
-        ttk.Label(outer,text='ROS 2 通信观察',font=('Sans',18,'bold')).pack(anchor='w')
         ttk.Label(outer,text=('软件联调：固件C + HAL仿真 + PTY；非实体开发板验收' if getattr(owner,'simulation_test',False) else '只读观察 · 关闭窗口不停止PID实验 · 不额外打开USB串口')).pack(anchor='w',pady=(3,6))
         ttk.Label(outer,textvariable=self.status,foreground='#176a8a').pack(anchor='w')
         tabs=ttk.Notebook(outer);self.tabs=tabs;tabs.pack(fill='both',expand=True,pady=(9,0))
@@ -101,6 +102,7 @@ class RosInspector:
         self.detail=scrolledtext.ScrolledText(messages,height=9,wrap='word',state='disabled',font=('Monospace',10));self.detail.pack(fill='both',expand=True)
         self.log_text=scrolledtext.ScrolledText(logs,wrap='word',state='disabled',font=('Monospace',10));self.log_text.pack(fill='both',expand=True)
         ttk.Label(outer,text='完整ROS记录自动保存：'+str(self.path),wraplength=1050).pack(anchor='w',pady=(7,0))
+        lab.finish(outer,logs=(self.detail,self.log_text))
         self.root.protocol('WM_DELETE_WINDOW',self.close)
         owner.node.enable_inspector();self.log('观察窗口已开启。此处仅记录ROS话题实际接收事件，不生成电机数据。')
         self.tick_id=self.root.after(100,self.tick)

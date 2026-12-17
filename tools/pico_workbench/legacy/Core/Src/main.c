@@ -24,6 +24,7 @@
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
+#include "status_pins.h"
 #include "can_bringup.h"
 
 /* USER CODE END Includes */
@@ -161,6 +162,9 @@ void Error_Handler(void)
   /* USER CODE BEGIN Error_Handler_Debug */
   /* User can add his own implementation to report the HAL error return state */
   __disable_irq();
+  /* No reliable tick after a fatal HAL error. Leave only red asserted. */
+  MX_GPIO_Init();
+  StatusPins_Write(false, true, false);
   while (1)
   {
   }

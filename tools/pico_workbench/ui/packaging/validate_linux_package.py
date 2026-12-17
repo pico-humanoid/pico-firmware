@@ -23,7 +23,7 @@ def main():
    for name in ('cmake','ninja','openocd'):run([relocated/'tools/bin'/name,'--version'])
    if 'NotoSansCJK' not in run(['fc-match','-f','%{file}','Noto Sans CJK SC']).stdout:raise RuntimeError('Bundled Chinese font not usable')
    built={}
-   for profile in ('RS10P-Tuning','RS00-Tuning','Motors-Tuning','McuSim','Uart279'):
+   for profile in ('RS10P-Tuning','RS00-Tuning','Motors-Tuning','McuSim','Uart279','BoardFsm','RcBench','Robot14-FSM3','Robot14-FSM7','Robot14-FSM14'):
     log=run([relocated/'PICOCLI','build',profile]);built[profile]='PASS';print(profile,'frozen CLI ARM build PASS',flush=True)
    export_file=Path(temp)/'PICO 再次迁移.tar.gz'
    run([relocated/'PICOCLI','export',export_file])
@@ -34,7 +34,7 @@ def main():
    (relocated/'UBUNTU_VALIDATION.json').write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding='utf-8')
    # Do not ship build caches with runner-specific absolute paths.
    project=relocated/'project'
-   for cache in (project/'build',project/'projects/pico-firmware/firmware/PICO_CAN/build'):
+   for cache in (project/'build',project/'projects/pico-firmware/firmware/PICO_CAN/build',project/'projects/pico-firmware-zjy/firmware/PICO_CAN/build'):
     if cache.exists():
      if not cache.resolve().is_relative_to(project.resolve()):raise RuntimeError('Invalid build cache path')
      shutil.rmtree(cache)

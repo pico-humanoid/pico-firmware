@@ -102,7 +102,7 @@ class Job:
 class Manager:
     def __init__(self):
         LOGS.mkdir(exist_ok=True)
-        RECORDS.mkdir(exist_ok=True)
+        RECORDS.mkdir(parents=True, exist_ok=True)
         self.lock, self.jobs = threading.RLock(), {}
 
     def start(self, kind, mode, port=""):
@@ -251,7 +251,8 @@ class Manager:
             built_profile = json.loads(manifest.read_text(encoding="utf-8")).get("profile")
             if built_profile != job.profile:
                 raise ValueError("实验配置已修改，请重新编译后烧录，避免使用旧参数固件。")
-        elif not job.profile.get("builtin") or job.profile["base_mode"] == "Device":
+        elif (not job.profile.get("builtin") or job.profile["base_mode"] == "Device"
+              or job.profile["cmake_options"].get("PICO_APP") in ("RcBench", "Robot14", "MotorFsm7")):
             raise ValueError("请先通过界面编译此配置，建立对应的固件版本记录。")
         if tools.source_newer(image, job.mode):
             raise ValueError("源文件已更新或固件不存在，请先编译当前配置。")
@@ -376,7 +377,8 @@ class Manager:
                 "pattern_mismatches": mismatched}
 
     def fsm_command(self, job, command):
-        if command not in {"ZERO", "DAMP", "DEBUG", "RESET", "VERIFY", "DISCONNECT"}:
+        from board_fsm_protocol import control_allowed
+        if command not in {"RCON", "ZERO", "DAMP", "DEBUG", "RESET", "VERIFY", "DISCONNECT"}:
             raise ValueError("未知状态机命令。")
         with job.lock:
             if job.kind != "fsm" or job.status != "running" or job.cancel.is_set():
@@ -384,10 +386,12 @@ class Manager:
             state = job.telemetry.get("fsm")
             if job.telemetry.get("busy"):
                 raise ValueError("请等待当前操作结束。")
-            if command != "DISCONNECT" and (not state or state["pending"] == "1"):
+            if command != "DISCONNECT" and not control_allowed(state, command):
+                if state and state["state"] == "FAULT_LOCKED":
+                    raise ValueError("故障已锁定，请先重新自检。")
+                if state and state.get("rc") in ("WAIT", "ACTIVE"):
+                    raise ValueError("请先请求零力矩退出遥控。")
                 raise ValueError("请等待开发板识别或状态切换完成。")
-            if command in {"DAMP", "ZERO", "DEBUG"} and state["state"] == "FAULT_LOCKED":
-                raise ValueError("故障已锁定，请先重新自检。")
             job.commands.put_nowait(command)
             job.telemetry["busy"] = True
 
@@ -411,7 +415,7 @@ class Manager:
                           + {"RUNNING": "正在验证", "PASS": "通过", "FAIL": "未通过"}[status])
 
         def observe_led(state, seconds):
-            text = f"{MODE_NAMES[state['state']]}：LD2 {led_text(state)}。留 {seconds} 秒观察。"
+            text = f"{MODE_NAMES[state['state']]}：声光预期 {led_text(state)}。留 {seconds} 秒观察。"
             job.phase_set("观察灯光 · " + text)
             report.emit("观察灯光", text)
 
@@ -483,7 +487,7 @@ class Manager:
                     log.write("BOARD_FSM_SERIAL_RESULT=" + outcome + "\n")
                 elif command:
                     # Await a fresh board response before releasing the command buttons.
-                    job.phase_set("手动操作：" + {"ZERO": "请求零力矩", "DAMP": "请求阻尼",
+                    job.phase_set("手动操作：" + {"RCON": "启用 CH5 遥控", "ZERO": "请求零力矩", "DAMP": "请求阻尼",
                                                  "DEBUG": "进入调试预留", "RESET": "重新自检"}[command])
                     try:
                         if command == "RESET":
@@ -494,6 +498,8 @@ class Manager:
                             reply = bench.wait(lambda line: line.startswith(REPLY + "command=" + command + ","),
                                                "指令 " + command + " 的回包").rsplit("=", 1)[-1]
                             bench.wait(parse_state, "指令后的状态")
+                            if reply in ("RC_CONTROL", "NOT_READY"):
+                                job.phase_set("切换被拒绝，请先请求零力矩。")
                             if command == "DEBUG" and reply == "DEBUG_RESERVED":
                                 job.phase_set("旧固件只返回预留标记。请编译并烧录新版 BoardFsm。")
                     except (RuntimeError, OSError) as exc:
@@ -509,6 +515,8 @@ class Manager:
                     raise RuntimeError("未收到 BoardFsm 状态。请确认串口、固件和 USB 连接。")
 
     def _do_board(self, job):
+        if job.profile["cmake_options"].get("PICO_APP") == "Robot14":
+            raise ValueError("Robot14 使用二进制协议，请在整机调参窗口连接。")
         if job.profile["base_mode"] in ("Custom", "Device") or job.profile["cmake_options"].get("PICO_APP") == "Can3Bench":
             return self._do_stream(job)
         path = LOGS / ("ui_board_" + job.id + ".csv")

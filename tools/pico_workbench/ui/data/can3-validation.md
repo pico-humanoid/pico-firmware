@@ -1,6 +1,6 @@
 # 电池与电源板 CAN3 配置及操作
 
-本地更新：2026-11-09。适用：桌面“PICO 开发环境”，项目 `/mnt/data/STM32Projects/PICO_CAN`。导入仓库基线 b5f244c；本页记录本地修改，未推送远端。
+本地更新：2026-11-09。适用：桌面“PICO 开发环境”，项目 `<PICO_CAN>`。导入仓库基线 b5f244c；本页记录本地修改，未推送远端。
 
 ## 已完成的配置
 
@@ -43,7 +43,7 @@
 - 本机编译工具和烧录程序可启动。数据盘不保留执行权限，已将约 492 MiB 的本地程序/辅助库置于 `~/.local/share/pico-stm32-native/bundles`；其余库和资料复用数据盘，未重新下载。
 - **本次未烧录、未做 CAN3 实物通信验收**；上述结果是软件验证，不代表 CAN 总线通过。
 
-验证清单：`logs/can3-validation-20261109.json`。测试与编译日志：`logs/can3-*-20261109.log`。修改前文件备份：`/mnt/data/STM32Projects/PICO_CAN/backups/can3-20261109-134643`。
+验证清单：`logs/can3-validation-20261109.json`。测试与编译日志：`logs/can3-*-20261109.log`。修改前文件备份：`<PICO_CAN>/backups/can3-20261109-134643`。
 
 引脚复用依据：[STM32G474 数据手册 DS12288](https://www.st.com/resource/en/datasheet/stm32g474pc.pdf)；底板插座与网络对应本地保存的设计记录。历史 CAN1 日志及 11 月 3 日周报保留原通道和结论。
 

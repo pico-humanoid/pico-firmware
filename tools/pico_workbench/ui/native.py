@@ -39,41 +39,56 @@ class Desktop:
         from appearance import apply_theme
         apply_theme(root)
         self.root.title("PICO 开发控制台 · 桌面版")
-        self.root.geometry("1160x860")
-        self.root.minsize(1000, 760)
+        from console_style import configure, masthead, card, action, density
+        configure(root, FONT)
+        width = min(1320, root.winfo_screenwidth() - 40)
+        height = min(960, root.winfo_screenheight() - 85)
+        self.root.geometry(f"{width}x{height}")
+        self.root.minsize(940, 640)
         self.root.protocol("WM_DELETE_WINDOW", self.close)
-        frame = ttk.Frame(root, padding=14)
+        self.device_badge = masthead(root, FONT)
+        frame = ttk.Frame(root, padding=(20, 14, 20, 10), style="Desk.TFrame")
         frame.pack(fill="both", expand=True)
-        ttk.Label(frame, text="PICO  开发控制台", style='Title.TLabel').pack(anchor="w")
-        ttk.Label(frame, text="G474 · CAN 实验工作台　/　工程、设备、轨迹与记录", style='Muted.TLabel').pack(anchor="w", pady=(4, 10))
-        row = ttk.Frame(frame)
-        row.pack(fill="x")
-        ttk.Label(row, text="当前工程 / 实验").pack(side="left", padx=(0, 12))
-        self.mode = ttk.Combobox(row, state="readonly")
+        config = ttk.Frame(frame, padding=(16, 10), style="Surface.TFrame")
+        config.pack(fill="x")
+        config.columnconfigure(0, weight=3, uniform="input")
+        config.columnconfigure(1, weight=2, uniform="input")
+        left = ttk.Frame(config, style="Surface.TFrame")
+        left.grid(row=0, column=0, sticky="ew", padx=(0, 22))
+        right = ttk.Frame(config, style="Surface.TFrame")
+        right.grid(row=0, column=1, sticky="ew")
+        ttk.Label(left, text="当前工程 / 实验", style="Field.TLabel").pack(anchor="w")
+        ttk.Label(right, text="开发板日志串口", style="Field.TLabel").pack(anchor="w")
+        row = ttk.Frame(left, style="Surface.TFrame")
+        row.pack(fill="x", pady=(5, 0))
+        self.mode = ttk.Combobox(row, state="readonly", style="Desk.TCombobox", font=(FONT,-15), width=8)
         self.mode.pack(side="left", fill="x", expand=True)
         self.mode.bind("<<ComboboxSelected>>", self.change_mode)
-        ttk.Button(row, text="编辑 / 复制", command=lambda: self.edit_profile(self.profile())).pack(side="left", padx=8)
-        more=ttk.Menubutton(row,text="更多")
-        menu=tk.Menu(more,tearoff=False)
-        menu.add_command(label="新增实验配置",command=lambda:self.edit_profile())
-        menu.add_command(label="调试软件路径",command=self.debug_app_settings)
-        more.configure(menu=menu);more.pack(side="left")
+        ttk.Button(row, text="编辑 / 复制", style="Desk.TButton", command=lambda: self.edit_profile(self.profile())).pack(side="left", padx=8)
+        more = ttk.Menubutton(row, text="更多", style="Desk.TMenubutton", width=4)
+        menu = tk.Menu(more, tearoff=False)
+        menu.add_command(label="新增实验配置", command=lambda: self.edit_profile())
+        menu.add_command(label="调试软件路径", command=self.debug_app_settings)
+        more.configure(menu=menu)
+        more.pack(side="left")
+        row = ttk.Frame(right, style="Surface.TFrame")
+        row.pack(fill="x", pady=(5, 0))
+        self.board_port = ttk.Combobox(row, state="readonly", style="Desk.TCombobox", font=(FONT,-15), width=6)
+        self.board_port.pack(side="left", fill="x", expand=True)
+        ttk.Button(row, text="刷新设备", style="Desk.TButton", command=self.refresh_ports).pack(side="left", padx=(8,0))
+        self.bench_button = ttk.Button(row, text="双向测试", style="Desk.TButton", command=lambda:self.start("usbcan"))
+        from ch5_wiring import show_wiring
+        self.wiring_button = ttk.Button(row, text="CH5 接线图", style="Desk.TButton",
+                                        command=lambda: show_wiring(self.root))
         self.path_label = tk.StringVar()
-        ttk.Label(frame, textvariable=self.path_label, wraplength=1100, foreground="#5c7692").pack(anchor="w", pady=(6, 10))
-        row=ttk.Frame(frame);row.pack(fill='x',pady=3)
-        ttk.Label(row,text='开发板日志串口',width=17).pack(side='left')
-        self.board_port=ttk.Combobox(row,state='readonly');self.board_port.pack(side='left',fill='x',expand=True)
-        ttk.Button(row,text='刷新设备',command=self.refresh_ports).pack(side='left',padx=(8,0))
-        self.bench_button=ttk.Button(row,text='打开双向测试',command=lambda:self.start('usbcan'))
-        self.navigation=ttk.Notebook(frame)
-        self.navigation.pack(fill='x',pady=(12,10))
-        work=ttk.Frame(self.navigation,padding=10)
-        labs=ttk.Frame(self.navigation,padding=4)
-        utilities=ttk.Frame(self.navigation,padding=10)
-        self.navigation.add(work,text='工作台')
-        self.navigation.add(labs,text='实验中心')
-        self.navigation.add(utilities,text='工具与资料')
-        self.action_buttons={}
+        path = ttk.Label(config, textvariable=self.path_label, style="Path.TLabel", width=1)
+        path.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(6,0))
+        self.navigation = ttk.Notebook(frame, style="Desk.TNotebook")
+        self.navigation.pack(fill="x", pady=(12, 0))
+        work, labs, utilities = [ttk.Frame(self.navigation, style="Desk.TFrame") for _ in range(3)]
+        for page, title in zip((work, labs, utilities), ("工作台", "实验中心", "工具与资料")):
+            self.navigation.add(page, text=title)
+        self.action_buttons = {}
         actions={
             'vscode':('VS Code 项目',lambda:self.open_app('vscode')),
             'cubemx':('CubeMX 配置',lambda:self.open_app('cubemx')),
@@ -88,7 +103,7 @@ class Desktop:
             'references':('接线与使用说明',self.references),
             'package':('一键打包',self.export_portable),
             'speed':('单机低速转动',lambda:self.open_motor_enable('speed')),
-            'tuning':('交互跟踪示波器 · 位置 / 速度',lambda:self.open_motor_enable('tuning')),
+            'tuning':('单机交互跟踪示波器',lambda:self.open_motor_enable('tuning')),
             'position':('单机位置往返',lambda:self.open_motor_enable('position')),
             'dual_tuning':('双机交互跟踪示波器',lambda:self.open_motor_enable('dual_tuning')),
             'dual_speed':('双机低速联调',lambda:self.open_motor_enable('dual_speed')),
@@ -96,55 +111,120 @@ class Desktop:
             'sync_position':('共同时间轴平滑轨迹',lambda:self.open_motor_enable('sync_position')),
             'fault':('反馈超时与联动停机',lambda:self.open_motor_enable('fault')),
             'board_fsm':('状态机单板验证',self.open_board_fsm),
+            'leg3':('单腿三电机状态机',lambda: self.open_robot14(leg=3)),
             'motor_fsm7':('七电机实机状态机',self.open_motor_fsm7),
+            'robot14':('Robot14 · 7 / 14 调参',self.open_robot14),
+            'rc_bench':('CH5 遥控台架 · 无电机',self.open_rc_bench),
+            'signals':('MCU 状态与声光提示',self.show_signals),
             'pid_sim':('PID模拟电机 · ROS 2',self.open_pid_sim),
             'mcu_sim':('实体 MCU 替代虚拟 MCU',self.open_mcu_sim),
             'uart279':('UART 279 字节基础验证',self.open_uart279),
         }
-        entry=ttk.Button(work,text='进入电机实验中心  →',style='Primary.TButton',command=lambda:self.navigation.select(labs))
-        entry.grid(row=0,column=0,columnspan=3,sticky='ew',pady=(0,12))
-        self.action_buttons['experiment_center']=entry
-        for host,keys in [(work,('vscode','cubemx','project','build','flash')),
-                          (utilities,('logs','records','references','waveshare','robstride','package','board'))]:
-            for column in range(3):host.columnconfigure(column,weight=1,uniform='tools')
-            for i,key in enumerate(keys):
-                label,command=actions[key];button=ttk.Button(host,text=label,command=command)
-                button.grid(row=i//3+(1 if host is work else 0),column=i%3,sticky='ew',padx=4,pady=5)
-                self.action_buttons[key]=button
-        groups=[('单机调试','先确认单台电机的通信与基本控制。',('tuning','speed','position')),
-                ('双机联调','同一总线，独立目标、反馈和完成进度。',('dual_tuning','dual_speed','dual_position','sync_position')),
-                ('保护验证','反馈超时、联动停机与状态机。',('fault','board_fsm','motor_fsm7')),
-                ('上位机联调','板端PID、ROS 2消息与串口验证。',('pid_sim','mcu_sim','uart279'))]
-        for column,(title,description,keys) in enumerate(groups):
-            labs.columnconfigure(column,weight=1,uniform='experiments')
-            card=ttk.Frame(labs,padding=12,style='Card.TFrame');card.grid(row=0,column=column,sticky='nsew',padx=4,pady=4)
-            ttk.Label(card,text=title,style='CardTitle.TLabel').pack(anchor='w')
-            ttk.Label(card,text=description,style='CardMuted.TLabel',wraplength=285).pack(anchor='w',pady=(5,10))
-            for key in keys:
-                label,command=actions[key];button=ttk.Button(card,text=label,command=command)
-                button.pack(fill='x',pady=4);self.action_buttons[key]=button
-        self.tip = tk.StringVar(value="采集串口打开后按开发板 RESET。新设备读取配置不会使用旧 100 帧验收规则。")
-        ttk.Label(frame, textvariable=self.tip, wraplength=1100, foreground="#416a99").pack(anchor="w", pady=(0, 10))
-        row = ttk.Frame(frame)
-        row.pack(fill="x", pady=(0, 6))
-        ttk.Label(row, text="任务输出").pack(side="left")
-        self.task_select = ttk.Combobox(row, state="readonly", width=35)
-        self.task_select.pack(side="left", padx=10, fill="x", expand=True)
+        actions["experiment_center"] = ("进入实验中心", lambda: self.navigation.select(labs))
+        sections = {
+            work: [
+                ("工程开发", "code", ("vscode", "cubemx", "project")),
+                ("固件与设备", "chip", ("build", "flash", "board")),
+                ("实验与诊断", "wave", ("experiment_center", "signals", "logs")),
+            ],
+            labs: [
+                ("单机调试", "motor", ("tuning", "speed", "position")),
+                ("双机联调", "link", ("dual_tuning", "dual_speed", "dual_position", "sync_position")),
+                ("保护验证", "shield", ("fault", "board_fsm", "leg3", "motor_fsm7", "robot14")),
+                ("上位机联调", "wave", ("pid_sim", "mcu_sim", "uart279", "rc_bench")),
+            ],
+            utilities: [
+                ("日志与记录", "wave", ("logs", "records", "board")),
+                ("调试工具", "chip", ("waveshare", "robstride")),
+                ("资料与交付", "code", ("references", "package")),
+            ],
+        }
+        for page, groups in sections.items():
+            for column, (title, icon, keys) in enumerate(groups):
+                page.columnconfigure(column, weight=1, uniform="cards")
+                panel = card(page, column, len(groups), title, icon)
+                for key in keys:
+                    label, command = actions[key]
+                    button = action(panel, label, command, key == "experiment_center")
+                    self.action_buttons.setdefault(key, button)
+        def fit_page(event=None):
+            page = self.navigation.nametowidget(self.navigation.select())
+            if page.winfo_reqheight() > 1 and str(page.winfo_reqheight()) != str(self.navigation.cget("height")):
+                self.navigation.configure(height=page.winfo_reqheight())
+        self.navigation.bind("<<NotebookTabChanged>>", fit_page)
+        compact = None
+        zoom = 0
+        def resize(event):
+            nonlocal compact
+            if event.widget is not root:
+                return
+            small = event.height < 770 or event.width < 1050
+            if small != compact:
+                compact = small
+                density(root, FONT, small, zoom)
+                root.after_idle(fit_page)
+                frame.configure(padding=(12, 6, 12, 3) if small else (20, 14, 20, 10))
+                config.configure(padding=(12, 4) if small else (16, 10))
+                self.navigation.pack_configure(pady=(5 if small else 12, 0))
+                note.pack_configure(pady=(3, 4) if small else (8, 10))
+                self.console.configure(pady=5 if small else 12)
+                root.after(60, fit_page)
+        def change_zoom(delta):
+            nonlocal zoom
+            zoom = max(-2, min(5, zoom + delta))
+            density(root, FONT, compact, zoom)
+            for field in (self.mode, self.board_port, self.task_select):
+                field.configure(font=(FONT, -15 - zoom))
+            self.console.configure(font=("Consolas" if tools.WINDOWS else "DejaVu Sans Mono", -15 - zoom))
+            root.after_idle(fit_page)
+            return "break"
+
+        for key in ("<Control-plus>", "<Control-equal>", "<Control-minus>"):
+            root.bind(key, lambda e, d=-1 if "minus" in key else 1: change_zoom(d))
+        root.bind("<Configure>", resize, add="+")
+        self.navigation.bind("<Map>", fit_page)
+        for page in sections:
+            page.bind("<Configure>", fit_page)
+        root.after_idle(fit_page)
+        self.tip = tk.StringVar()
+        note = ttk.Label(frame, textvariable=self.tip, style="Hint.TLabel", wraplength=1100)
+        note.pack(fill="x", pady=(8, 10))
+        note.bind("<Configure>", lambda e: note.configure(wraplength=max(200, e.width - 24)))
+        row = ttk.Frame(frame, style="Desk.TFrame")
+        row.pack(fill="x", pady=(0, 7))
+        ttk.Label(row, text="任务输出", style="Section.TLabel").pack(side="left")
+        self.task_select = ttk.Combobox(row, state="readonly", width=22, style="Desk.TCombobox", font=(FONT, -14))
+        self.task_select.set("暂无任务")
+        self.task_select.pack(side="left", padx=12, fill="x", expand=True)
         self.task_select.bind("<<ComboboxSelected>>", self.select_task)
-        self.stop_button = ttk.Button(row, text="停止当前任务", command=self.stop)
+        self.stop_button = ttk.Button(row, text="停止当前任务", style="Stop.Desk.TButton", command=self.stop, state="disabled")
         self.stop_button.pack(side="right")
-        ttk.Button(row, text="日志说明", command=lambda: show_legend(self.root)).pack(side="right", padx=7)
-        self.console = scrolledtext.ScrolledText(frame, height=12, wrap="word",
-                         font=("Consolas" if tools.WINDOWS else "DejaVu Sans Mono", 10),
-                         background="#ffffff", foreground="#334660", insertbackground="#365fdf", relief="flat", borderwidth=0, padx=14, pady=12)
+        ttk.Button(row, text="日志说明", style="Desk.TButton", command=lambda: show_legend(self.root)).pack(side="right", padx=7)
+        ttk.Button(row, text="复制输出", style="Desk.TButton", command=self.copy_output).pack(side="right")
+        self.status = tk.StringVar(value="就绪")
+        self.status_line = ttk.Label(frame, textvariable=self.status, style="Status.TLabel")
+        self.status_line.pack(side="bottom", fill="x", pady=(5,0))
+        self.console = tk.Text(frame, height=3, wrap="word", font=("Consolas" if tools.WINDOWS else "DejaVu Sans Mono", -15),
+                               background="#132236", foreground="#e1ebf6", insertbackground="#8ecbff", selectbackground="#326090",
+                               highlightthickness=0, relief="flat", borderwidth=0, padx=16, pady=12, spacing3=3)
+        scroll = ttk.Scrollbar(frame, orient="vertical", command=self.console.yview, style="Log.Vertical.TScrollbar")
+        scroll.pack(side="right", fill="y")
+        self.console.configure(yscrollcommand=scroll.set)
         self.console.pack(fill="both", expand=True)
-        self.console.insert("end", "开发控制台已就绪。选择实验后点击相应按钮。\n")
+        self.console.tag_configure("prompt", foreground="#55e0c3")
+        self.console.insert("end", "PICO  ›  ", "prompt")
+        self.console.insert("end", "控制台已就绪。编译、烧录或采集后，运行日志将在这里显示。\n")
         self.console.configure(state="disabled")
-        self.status = tk.StringVar(value="尚无任务")
-        ttk.Label(frame, textvariable=self.status).pack(side='bottom',anchor="w", pady=(6, 0),before=self.console)
         self.refresh_profiles('Motors-Read-1M')
         self.refresh_ports()
         root.after(300, self.poll)
+
+    def copy_output(self):
+        text = self.console.get("1.0", "end-1c")
+        if text:
+            self.root.clipboard_clear()
+            self.root.clipboard_append(text)
+            self.status.set("已复制任务输出")
 
     def mode_id(self):
         return self.profiles[max(self.mode.current(), 0)]["id"]
@@ -199,6 +279,48 @@ class Desktop:
     def profile(self):
         return catalog.profile(self.mode_id())
 
+    def show_signals(self):
+        from signal_guide import show_guide
+        return show_guide(self.root)
+
+    def open_rc_bench(self):
+        if self.exporting() or any(j.status == "running" for j in self.manager.jobs.values()):
+            return
+        self.refresh_profiles("RcBench")
+        self.navigation.select(0)
+        self.path_label.set("CH5 遥控台架  /  无电机    ·    PA0 输入    ·    115200 baud    ·    RC_TEST")
+        self.status.set("已选择无电机台架。编译和烧录后，点击「采集开发板日志」查看 RC_TEST 串口数据。")
+
+    def open_robot14(self, leg=None):
+        panel = getattr(self, "robot14_panel", None)
+        if panel is not None and not panel.closed:
+            panel.window.lift()
+            return panel
+        if self.exporting() or any(j.status == "running" for j in self.manager.jobs.values()):
+            messagebox.showinfo("任务运行中", "请先结束当前任务，再打开整机调参。", parent=self.root)
+            return
+        from robot14_tuning import Robot14Panel
+        selected = self.mode_id()
+        if leg == 3:
+            selected = f"Robot14-FSM{leg}"
+        elif selected not in ("Robot14-FSM7", "Robot14-FSM14"):
+            selected = "Robot14-FSM7"
+        self.refresh_profiles(selected)
+        self.robot14_panel = Robot14Panel(self.root, preset=selected, on_build=self.build_robot14)
+        index = self.board_port.current()
+        if index >= 0:
+            for i, port in enumerate(self.robot14_panel.ports):
+                if port["device"] == self.port_items[index]["device"]:
+                    self.robot14_panel.port.current(i)
+                    break
+        return self.robot14_panel
+
+    def build_robot14(self, preset, kind="build"):
+        self.refresh_profiles(preset)
+        job = self.manager.start(kind, preset)
+        self.current, self.cursor = job.id, 0
+        return job
+
     def open_motor_fsm7(self):
         if self.exporting() or any(job.status == "running" for job in self.manager.jobs.values()):
             messagebox.showinfo("任务运行中", "请先结束当前任务，再打开七电机实机状态机。", parent=self.root)
@@ -210,6 +332,7 @@ class Desktop:
             return panel
         index = self.board_port.current()
         selected_port = self.port_items[index]["device"] if index >= 0 else ""
+        self.refresh_profiles("MotorFsm7")
         self.motor_fsm7_panel = create_panel(self.root, selected_port=selected_port, log_root=LOGS)
         self.motor_fsm7_panel.window.grab_set()
         return self.motor_fsm7_panel
@@ -272,15 +395,22 @@ class Desktop:
         can3=self.profile()["cmake_options"].get("PICO_APP") == "Can3Bench"
         if can3:
             self.tip.set(self.profile()["description"])
-        elif self.profile()["cmake_options"].get("PICO_APP") in ("BoardFsm", "Motor", "MotorEnable", "MotorSpeed", "MotorDualSpeed", "MotorDualFault", "MotorPosition", "MotorDualPosition", "MotorSyncPosition", "Can1Periodic", "Can2Periodic", "Can3Periodic"):
+        elif self.profile()["cmake_options"].get("PICO_APP") in ("RcBench", "Robot14", "MotorFsm7", "BoardFsm", "Motor", "MotorEnable", "MotorSpeed", "MotorDualSpeed", "MotorDualFault", "MotorPosition", "MotorDualPosition", "MotorSyncPosition", "Can1Periodic", "Can2Periodic", "Can3Periodic"):
             self.tip.set(self.profile()["description"])
         else:
             self.tip.set("采集串口打开后按开发板 RESET。设备读取按完整日志验收。")
+        if options.get("PICO_APP") in ("BoardFsm", "RcBench", "Robot14"):
+            self.wiring_button.pack(side="left", padx=(8,0))
+        else:
+            self.wiring_button.pack_forget()
         if can3:self.bench_button.pack(side='left',padx=(8,0))
         else:self.bench_button.pack_forget()
 
     def refresh_ports(self):
         self.port_items = ports()
+        count = sum(item["kind"] == "board" for item in self.port_items)
+        self.device_badge.configure(text=f"ST 串口  ·  {count} 个可用" if count else "ST 串口  ·  未检测到",
+                                    foreground="#72ecd1" if count else "#d4deea")
         for kind, combo in (("board", self.board_port),):
             previous = combo.get()
             values = [p["device"] + " · " + p["name"] for p in self.port_items]
@@ -289,7 +419,7 @@ class Desktop:
                 combo.set(previous)
             else:
                 matching = [i for i, p in enumerate(self.port_items) if p["kind"] == kind]
-                combo.set("")
+                combo.set("请选择串口" if values else "暂无可用串口")
                 if len(matching) == 1:
                     combo.current(matching[0])
 
@@ -303,7 +433,10 @@ class Desktop:
     def open_uart279(self):
         dialog = tk.Toplevel(self.root)
         dialog.title("UART 279 字节基础验证")
-        dialog.geometry("900x550")
+        dialog.geometry("960x700")
+        dialog.minsize(900,620)
+        from lab_style import header
+        header(dialog, "UART 279 字节基础验证", "上位机联调  /  TinyFrame")
         page = ttk.Frame(dialog, padding=8)
         page.pack(fill="both", expand=True)
         add_uart_protocol(page, self.start_uart279)
@@ -332,7 +465,8 @@ class Desktop:
     def open_mcu_sim(self):
         dialog = tk.Toplevel(self.root)
         dialog.title("实体 MCU 联调")
-        dialog.geometry("900x640")
+        dialog.geometry("960x700")
+        dialog.minsize(780,520)
         show_mcu_sim(dialog, self.start_mcu_sim).pack(fill="both", expand=True)
 
     def start_mcu_sim(self, kind):
@@ -352,6 +486,10 @@ class Desktop:
     def start(self, kind):
         if self.exporting():return
         try:
+            if kind == "board" and self.mode_id() == "MotorFsm7":
+                return self.open_motor_fsm7()
+            if kind == "board" and self.profile()["cmake_options"].get("PICO_APP") == "Robot14":
+                return self.open_robot14(leg=3 if self.mode_id() == "Robot14-FSM3" else None)
             if kind == "board" and self.mode_id() == "Uart279":
                 kind = "uart279"
             if kind == "board" and self.mode_id() == "McuSim":
@@ -415,6 +553,9 @@ class Desktop:
                 self.console.configure(state="disabled")
             self.cursor = snapshot["sequence"]
             m = snapshot["metrics"]
+            color = {"pass": "#047362", "fail": "#b52945", "error": "#b52945",
+                     "running": "#235ac0"}.get(job.status, "#425d78")
+            self.status_line.configure(foreground=color)
             self.status.set(STATUS[job.status] + " · " + snapshot["phase"] +
                             f"  |  提交 {m['tx']} / 完成 {m['done']} / 接收 {m['rx']}")
             self.stop_button.configure(state="normal" if job.status == "running" and job.kind != "flash" else "disabled")
@@ -423,7 +564,7 @@ class Desktop:
         active = [j for j in jobs if j.status == "running"]
         if self.exporting():active=[True]
         self.mode.configure(state="disabled" if active else "readonly")
-        for key in ('build','flash','package','tuning','speed','dual_speed','fault','position','dual_position','board_fsm','motor_fsm7'):
+        for key in ('build','flash','package','tuning','speed','dual_speed','fault','position','dual_position','board_fsm','leg3','motor_fsm7','robot14','rc_bench'):
             self.action_buttons[key].configure(state="disabled" if active else "normal")
         self.root.after(500, self.poll)
 
@@ -591,6 +732,11 @@ class Desktop:
             book.add(text, text="  " + title + "  ")
 
     def close(self):
+        panel = getattr(self, "robot14_panel", None)
+        if panel is not None and not panel.closed:
+            panel.close()
+            if not panel.closed:
+                return
         if self.exporting():
             messagebox.showinfo('正在打包','请等待打包完成后再关闭，避免中断压缩包生成。',parent=self.root);return
         active = [j for j in self.manager.jobs.values() if j.status == "running"]
@@ -611,7 +757,13 @@ def main():
     parser.add_argument("--logs", action="store_true")
     parser.add_argument("--log-file", type=Path)
     parser.add_argument("--tuning", action="store_true")
+    parser.add_argument("--robot14", action="store_true")
     args = parser.parse_args()
+    if args.robot14:
+        from robot14_tuning import Robot14Panel
+        panel = Robot14Panel()
+        panel.window.mainloop()
+        return
     if args.tuning:
         from motor_tuning import TuningPanel
         panel=TuningPanel();panel.window.mainloop();return

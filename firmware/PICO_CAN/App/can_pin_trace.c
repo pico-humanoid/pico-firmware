@@ -90,7 +90,7 @@ void CanPinTrace_Dump(UART_HandleTypeDef *uart) {
         (unsigned long)psr,(unsigned long)(psr&7U),(unsigned long)ecr,
         (unsigned long)txbto,(unsigned long)txbrp,(unsigned long)before_idr);
     if (!emit(uart,text)) return;
-    uint32_t previous=~0UL, emitted=0;
+    uint32_t previous=UINT32_MAX, emitted=0;
     for (uint32_t i=0;i<count;++i) {
         uint32_t levels=samples[i].idr&(GPIO_PIN_15|GPIO_PIN_8);
         if (levels==previous && i+1U<count) continue;

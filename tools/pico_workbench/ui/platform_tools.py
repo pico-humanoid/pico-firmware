@@ -135,7 +135,11 @@ def source_newer(image, mode="Loopback"):
     source = project_dir(mode)
     files = list(source.glob("CMakeLists.txt")) + list((source / "cmake").rglob("*.cmake"))
     files += list((source / "cmake").rglob("CMakeLists.txt"))
-    for folder in ("App", "Core", "Drivers"):
+    if source in (ROOT / "projects/pico-firmware/firmware/PICO_CAN",
+                  ROOT / "projects/pico-firmware-zjy/firmware/PICO_CAN"):
+        files.extend((ROOT / "App/status").glob("*.h"))
+    files.extend((source / "App").rglob("*.cmake"))
+    for folder in ("App", "Core", "Drivers", "Middlewares"):
         files.extend(p for p in (source / folder).rglob("*") if p.suffix in (".c", ".h", ".s", ".S"))
     files += list(source.glob("*.ld")) + list(source.glob("*.s"))
     return any(p.stat().st_mtime > stamp + 0.01 for p in files)

@@ -23,7 +23,7 @@ HAL_StatusTypeDef HAL_UART_Transmit(UART_HandleTypeDef *h,const uint8_t *data,ui
     CHECK(used+n<sizeof(output)); memcpy(output+used,data,n); used+=n; output[used]=0;
     return HAL_OK;
 }
-void HAL_GPIO_WritePin(void *port,uint16_t pin,GPIO_PinState state) { (void)port; (void)pin; led=state; }
+void HAL_GPIO_WritePin(void *port,uint16_t pin,GPIO_PinState state) { CHECK(port==GPIOB && pin==GPIO_PIN_1); led=state; }
 HAL_StatusTypeDef HAL_FDCAN_GetErrorCounters(const FDCAN_HandleTypeDef *h,FDCAN_ErrorCountersTypeDef *c) {
     (void)h; c->TxErrorCnt=0; c->RxErrorCnt=0; return HAL_OK;
 }

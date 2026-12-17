@@ -47,16 +47,20 @@ ros2 topic echo /joint_states
 
 
 def show_mcu_sim(root, start):
-    window = ttk.Frame(root, padding=12)
-    ttk.Label(window, text="实体 MCU 替代虚拟 MCU", style="CardTitle.TLabel").pack(anchor="w")
-    ttk.Label(window, text="ST-LINK USB · 115200 8N1 · Ubuntu / Jetson").pack(anchor="w", pady=(4, 8))
+    import lab_style as lab
+    lab.header(root, "实体 MCU 替代虚拟 MCU", "上位机联调  /  USB")
+    window = ttk.Frame(root, padding=14)
+    ttk.Label(window, text="ST-LINK USB · 115200 8N1 · Ubuntu / Jetson",style="Info.Lab.TLabel").pack(fill="x", pady=(0, 10))
     buttons = ttk.Frame(window)
     buttons.pack(anchor="w")
     for label, kind in (("编译固件", "build"), ("烧录固件", "flash"), ("双向验证", "mcu_sim")):
-        ttk.Button(buttons, text=label, command=lambda key=kind: start(key)).pack(side="left", padx=(0, 7))
+        button = ttk.Button(buttons, text=label, command=lambda key=kind: start(key))
+        button.pack(side="left", padx=(0, 7))
     ttk.Button(buttons, text="虚拟 MCU 原实验", command=lambda: webbrowser.open(REFERENCE)).pack(side="left")
     details = scrolledtext.ScrolledText(window, wrap="word", height=20, padx=8, pady=6)
     details.pack(fill="both", expand=True, pady=(9, 0))
     details.insert("1.0", GUIDE)
     details.configure(state="disabled")
+    details.configure(font=(lab.FONT,-15), bg="white",fg=lab.INK,relief="flat",spacing3=4,padx=16,pady=12)
+    lab.finish(window,lead=(button,))
     return window

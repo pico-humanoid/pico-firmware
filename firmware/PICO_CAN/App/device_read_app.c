@@ -1,4 +1,5 @@
 #include "device_read_app.h"
+#include "status_pins.h"
 #include "transport/can_transport.h"
 #if defined(PICO_POWER_BAUD_TEST)
 #include "power_baud_test.h"
@@ -141,7 +142,7 @@ static void sample(DeviceReader *r, int index) {
 void DeviceRead_Init(FDCAN_HandleTypeDef *can, UART_HandleTypeDef *uart) {
     initialized = uart_failed = reported_bus_off = false;
     serial = uart;
-    HAL_GPIO_WritePin(GPIOA, GPIO_PIN_5, GPIO_PIN_RESET);
+    StatusLed_Write(STATUS_GREEN, false);
     char text[256];
     ReaderConfig config = {
         .kind = PICO_DEVICE_KIND, .power_id = PICO_POWER_ID,
@@ -201,7 +202,7 @@ void DeviceRead_Step(void) {
 #if defined(PICO_POWER_BAUD_TEST)
         if (initialized) (void)PowerBaudTest_Step(&g_device_reader, HAL_GetTick(), false);
 #endif
-        HAL_GPIO_WritePin(GPIOA, GPIO_PIN_5, GPIO_PIN_RESET);
+        StatusLed_Write(STATUS_GREEN, false);
         return;
     }
     CanTransport_Service(HAL_GetTick());
@@ -278,7 +279,7 @@ void DeviceRead_Step(void) {
 #endif
         next_summary = now + 5000U;
     }
-    /* LD2 is only a freshness indicator, never proof of hardware validation. */
+    /* PB1 is only a freshness indicator, never proof of hardware validation. */
 #if defined(PICO_DEVICE_DUAL)
     bool fresh = g_dual_device_reader.bms.valid_mask == 0x1FU &&
                  g_dual_device_reader.power.valid_mask == POWER_ALL_FRESH_MASK;
@@ -286,6 +287,5 @@ void DeviceRead_Step(void) {
     uint32_t all = g_device_reader.config.kind == READER_BMS ? 0x1FU : POWER_ALL_FRESH_MASK;
     bool fresh = g_device_reader.valid_mask == all;
 #endif
-    HAL_GPIO_WritePin(GPIOA, GPIO_PIN_5,
-        !uart_failed && !off && fresh ? GPIO_PIN_SET : GPIO_PIN_RESET);
+    StatusLed_Write(STATUS_GREEN, !uart_failed && !off && fresh);
 }

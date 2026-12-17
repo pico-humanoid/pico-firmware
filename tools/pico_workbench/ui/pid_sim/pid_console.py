@@ -143,18 +143,20 @@ class Console:
         self.log('PID3：上电默认失能。切换模式 → 使能 → 下发目标；GUI每200ms发送心跳，板端1秒超时失能。')
         self.refresh_ports();self.poll_id=root.after(100,self.poll);root.protocol('WM_DELETE_WINDOW',self.close)
     def build_ui(self):
-        style=ttk.Style()
-        if not isinstance(self.root,tk.Toplevel):
-            style.theme_use('clam');style.configure('TLabel',font=('Sans',11));style.configure('TButton',font=('Sans',11),padding=5)
-        outer=ttk.Frame(self.root,padding=14);outer.pack(fill='both',expand=True)
-        ttk.Label(outer,text='板端模拟电机 · 多模式 / ROS 2',font=('Sans',20,'bold')).pack(anchor='w')
+        if not __package__:
+            import sys
+            sys.path.insert(0,str(ROOT.parent))
+        import lab_style as lab
+        lab.header(self.root,'板端模拟电机 · 多模式 PID','模拟反馈  /  ROS 2')
+        outer=ttk.Frame(self.root,padding=(14,7));outer.pack(fill='both',expand=True)
         self.subtitle=tk.StringVar(value='Ubuntu 发布目标 / G474 执行 PID 与电机模型 / ROS 2 回传波形与日志')
-        ttk.Label(outer,textvariable=self.subtitle,foreground='#52647d').pack(anchor='w',pady=(3,9))
+        ttk.Label(outer,textvariable=self.subtitle,style='Info.Lab.TLabel').pack(fill='x',pady=(0,7))
         bar=ttk.Frame(outer);bar.pack(fill='x')
         ttk.Label(bar,text='开发板串口').pack(side='left')
         self.ports=ttk.Combobox(bar,textvariable=self.port,width=26);self.ports.pack(side='left',padx=6)
         ttk.Button(bar,text='刷新',command=self.refresh_ports).pack(side='left')
-        ttk.Button(bar,text='连接 / 启动 ROS 2 驱动',command=self.connect).pack(side='left',padx=6)
+        connect_button=ttk.Button(bar,text='连接 / 启动 ROS 2 驱动',command=self.connect)
+        connect_button.pack(side='left',padx=6)
         ttk.Button(bar,text='断开驱动',command=self.stop).pack(side='left')
         status_line=ttk.Frame(outer);status_line.pack(fill='x',pady=7)
         ttk.Label(status_line,textvariable=self.status,foreground='#176a8a').pack(side='left')
@@ -195,8 +197,9 @@ class Console:
         self.readout=tk.StringVar(value='实际值：等待板端反馈');ttk.Label(outer,textvariable=self.readout,font=('Sans',11,'bold')).pack(anchor='w',pady=(0,7))
         log_area=ttk.Frame(outer);log_area.pack(side='bottom',fill='x',pady=(8,0))
         ttk.Label(log_area,text='运行日志 · 原始 PID 采样自动保存到 CSV',font=('Sans',11,'bold')).pack(anchor='w',pady=(0,3))
-        self.text=scrolledtext.ScrolledText(log_area,height=6,wrap='word',font=('Monospace',10),state='disabled');self.text.pack(fill='x')
-        grid=ttk.Frame(outer);grid.pack(fill='both',expand=True)
+        self.text=scrolledtext.ScrolledText(log_area,height=4,wrap='word',font=('Monospace',10),state='disabled');self.text.pack(fill='x')
+        lab.finish(outer,lead=(connect_button,),stop=(self.control_buttons[2],),logs=(self.text,))
+        grid=ttk.Frame(outer,style='Lab.TFrame');grid.pack(fill='both',expand=True)
         self.plots=[Plot(grid,'位置跟踪',[('target','板端目标','#fbbf24'),('position','模拟位置','#35d8d0')],'rad'),
                     Plot(grid,'控制误差（随模式）',[('error','误差','#fb8e96')],'rad / rad/s'),
                     Plot(grid,'模拟角速度',[('velocity','速度','#7cb5ff'),('speed_target','速度目标','#fbbf24'),('speed_reference','斜坡参考','#b69bff')],'rad/s'),

@@ -38,6 +38,8 @@ def seed_project(destination, workbench, repo=None, local=None):
         copy_tree(workbench / "legacy", destination)
         for name in ("ui", "scripts"):
             copy_tree(workbench / name, destination / name)
+    zjy = Path("projects/pico-firmware-zjy")
+    copy_tree(workbench / zjy, destination / zjy)
     copy_tree(device, destination / "projects/pico-firmware/firmware/PICO_CAN")
     if repo:
         for name in ("desktop-workbench.md", "pid-sim-ros2-protocol.md"):
@@ -99,7 +101,7 @@ def assemble(output, workbench, seed, built):
             copy_tree(rules, result / "usb-permissions")
     if os.name!='nt' and (workbench/'ui/packaging/ubuntu/README_使用说明.md').exists():
         shutil.copy2(workbench/'ui/packaging/ubuntu/README_使用说明.md',result/'README_使用说明.md')
-    manifest = {"version": "2026.12.08", "platform": system, "contains": ["PICOConsole", "PICOLogViewer", "PICOCLI", "Python/Tk runtime", "motor firmware, PID3 and ROS 2 experiment sources", "source workspace"],
+    manifest = {"version": "2026.12.17", "platform": system, "contains": ["PICOConsole", "PICOLogViewer", "PICOCLI", "Python/Tk runtime", "motor firmware, PID3 and ROS 2 experiment sources", "Robot14-FSM3 / FSM7 / FSM14 and RcBench", "source workspace"],
                 "development_tools_bundled": False, "usb_hardware_validation": "not_run_in_package_test"}
     write_text(result / "bundle.json", json.dumps(manifest, ensure_ascii=False, indent=2))
     return result

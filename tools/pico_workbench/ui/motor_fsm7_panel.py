@@ -470,8 +470,8 @@ class MotorFsm7Panel:
         self.tk, self.ttk = tk, ttk
         self.window = tk.Toplevel(parent) if parent is not None else tk.Tk()
         self.window.title("PICO · 七电机实机状态机")
-        self.window.geometry("1040x840")
-        self.window.minsize(820, 635)
+        self.window.geometry("1080x900")
+        self.window.minsize(820, 700)
         self.window.protocol("WM_DELETE_WINDOW", self.close)
         self.log_root = Path(log_root) if log_root else BASE/"logs"
         self.thread = None
@@ -481,11 +481,12 @@ class MotorFsm7Panel:
         self.status = tk.StringVar(value="未连接。先烧录七电机实机固件，再选择 ST-LINK 虚拟串口。")
         self.phase = tk.StringVar(value="当前状态：未连接")
         self.folder = tk.StringVar(value="原始报文和中文说明保存在本机。")
-        body = ttk.Frame(self.window, padding=16)
+        import lab_style as lab
+        lab.header(self.window, "七电机实机状态机", "实机  /  CAN2")
+        body = ttk.Frame(self.window, padding=(14, 8))
         body.pack(fill="both", expand=True)
-        ttk.Label(body, text="七电机实机状态机", font=("", 18, "bold")).pack(anchor="w")
         ttk.Label(body, text="固定台架 · CAN2：ID1–3 RS00，ID4–7 RS10P。连接不会启用；此入口只适用于七电机实机固件。",
-                  wraplength=960).pack(anchor="w", pady=(6, 12))
+                  style="Info.Lab.TLabel",wraplength=760).pack(fill="x", pady=(0, 8))
 
         bar = ttk.Frame(body)
         bar.pack(fill="x", pady=(0, 8))
@@ -507,13 +508,14 @@ class MotorFsm7Panel:
             button.pack(side="left", padx=(0, 6))
             self.buttons[key] = button
         ttk.Button(row, text="状态转换图", command=self.show_diagram).pack(side="right")
-        ttk.Label(body, textvariable=self.phase, font=("", 13, "bold"), wraplength=960).pack(anchor="w", pady=(4, 2))
+        ttk.Label(body, textvariable=self.phase, font=(lab.FONT,-18,"bold"), wraplength=760).pack(anchor="w", pady=(4, 2))
         ttk.Label(body, textvariable=self.status, wraplength=960).pack(anchor="w", pady=(0, 8))
 
         kd_box = ttk.LabelFrame(body, text="阻尼系数 Kd（七台共用，N·m/(rad/s)）", padding=6)
         kd_box.pack(fill="x", pady=(0, 8))
         self.kd_slider = tk.Scale(kd_box, orient="horizontal", from_=0, to=KD_MAX_MILLI/1000,
                                   resolution=KD_STEP_MILLI/1000, digits=3, showvalue=True, highlightthickness=0)
+        self.kd_slider.configure(bg="white",fg="#1c4578",troughcolor="#dbe8fa",activebackground="#275cce",relief="flat")
         self.kd_slider.set(KD_DEFAULT_MILLI/1000)
         self.kd_slider.pack(side="left", fill="x", expand=True, padx=(0, 8))
         self.kd_apply = ttk.Button(kd_box, text="应用 Kd", command=self.apply_kd)
@@ -529,9 +531,19 @@ class MotorFsm7Panel:
                                                        "估算阻尼力矩 / N·m", "板端指令 Kd")):
             self.table.heading(key, text=heading)
             self.table.column(key, width=148, minwidth=85, anchor="center")
-        self.table.pack(fill="x", expand=True)
+        scroll = ttk.Scrollbar(table_box, orient="vertical", command=self.table.yview)
+        self.table.configure(yscrollcommand=scroll.set)
+        self.table.grid(row=0,column=0,sticky="ew")
+        scroll.grid(row=0,column=1,sticky="ns")
+        table_box.columnconfigure(0,weight=1)
+        def resize_table(event):
+            if event.widget is self.window:
+                count = max(2, min(7, (event.height - 646) // 26))
+                if int(self.table["height"]) != count:
+                    self.table.configure(height=count)
+        self.window.bind("<Configure>", resize_table, add="+")
         ttk.Label(table_box, text="反馈力矩来自电机；估算阻尼力矩 = −Kd × 实测速度，用来观察方向与大小，不是驱动反馈。",
-                  wraplength=960).pack(anchor="w", pady=(4, 0))
+                  wraplength=765).grid(row=1,column=0,columnspan=2,sticky="w",pady=(4,0))
         self.reset_rows()
 
         tabs = ttk.Notebook(body)
@@ -543,12 +555,13 @@ class MotorFsm7Panel:
             text = scrolledtext.ScrolledText(frame, wrap="word", height=9, state="disabled")
             text.pack(fill="both", expand=True)
             self.logs[key] = text
-        ttk.Label(body, textvariable=self.folder, wraplength=960).pack(anchor="w")
+        ttk.Label(body, textvariable=self.folder, wraplength=765).pack(anchor="w",side="bottom",before=tabs)
         self.events = Queue()
         self.controls = Queue(maxsize=1)
         self.close_event = Event()
         self.stop_event = Event()
         self.ports = []
+        lab.finish(body,lead=(self.connect_button,),stop=(self.buttons["STOP"],),logs=self.logs.values())
         self.refresh_ports(selected_port)
         self.render_controls()
         self.timer = self.window.after(75, self.poll)
@@ -570,16 +583,20 @@ class MotorFsm7Panel:
             return
         screen_w, screen_h = dialog.winfo_screenwidth(), dialog.winfo_screenheight()
         width = min(picture.width(), screen_w - 75)
-        height = min(picture.height(), screen_h - 110)
-        widget = self.tk.Canvas(dialog, width=width, height=height, background="white",
+        height = min(picture.height(), screen_h - 162)
+        import lab_style as lab
+        lab.header(dialog, "七电机状态转换图", "实机  /  CAN2")
+        viewport = self.ttk.Frame(dialog)
+        viewport.pack(fill="both", expand=True)
+        widget = self.tk.Canvas(viewport, width=width, height=height, background="white",
             scrollregion=(0, 0, picture.width(), picture.height()), highlightthickness=0)
         widget.image = picture
         widget.create_image(0, 0, anchor="nw", image=picture)
         widget.grid(row=0, column=0, sticky="nsew")
-        dialog.grid_rowconfigure(0, weight=1)
-        dialog.grid_columnconfigure(0, weight=1)
+        viewport.grid_rowconfigure(0, weight=1)
+        viewport.grid_columnconfigure(0, weight=1)
         for axis, row, column, sticky in (("y", 0, 1, "ns"), ("x", 1, 0, "ew")):
-            scroll = self.ttk.Scrollbar(dialog, orient="vertical" if axis == "y" else "horizontal",
+            scroll = self.ttk.Scrollbar(viewport, orient="vertical" if axis == "y" else "horizontal",
                                          command=getattr(widget, axis + "view"))
             scroll.grid(row=row, column=column, sticky=sticky)
             widget.configure(**{axis + "scrollcommand": scroll.set})

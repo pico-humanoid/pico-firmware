@@ -44,13 +44,13 @@ class NumericSlider(ttk.Frame):
     """A bounded slider synchronized with an editable, validated numeric entry."""
     def __init__(self,parent,label,variable,lo,hi,step,digits,reset=0):
         super().__init__(parent);self.variable=variable;self.lo=lo;self.hi=hi;self.step=step;self.digits=digits
-        ttk.Label(self,text=label,width=24).pack(side='left')
-        ttk.Label(self,text=f'{lo:g}',width=5).pack(side='left')
+        ttk.Label(self,text=label,width=17).pack(side='left')
+        ttk.Label(self,text=f'{lo:g}',width=4).pack(side='left')
         self.value=tk.DoubleVar(value=float(variable.get()))
-        self.slider=ttk.Scale(self,from_=lo,to=hi,variable=self.value,command=self.slide);self.slider.pack(side='left',fill='x',expand=True,padx=6)
-        ttk.Label(self,text=f'{hi:g}',width=5).pack(side='left')
-        self.entry=ttk.Entry(self,textvariable=variable,width=9);self.entry.pack(side='left',padx=6)
-        self.reset_button=ttk.Button(self,text='设为0' if reset==0 else '默认',width=6,command=lambda:variable.set(f'{reset:.{digits}f}'));self.reset_button.pack(side='left')
+        self.slider=ttk.Scale(self,length=36,from_=lo,to=hi,variable=self.value,command=self.slide);self.slider.pack(side='left',fill='x',expand=True,padx=6)
+        ttk.Label(self,text=f'{hi:g}',width=4).pack(side='left')
+        self.entry=ttk.Entry(self,textvariable=variable,width=6);self.entry.pack(side='left',padx=4)
+        self.reset_button=ttk.Button(self,padding=(5,1),text='设为0' if reset==0 else '默认',width=0,command=lambda:variable.set(f'{reset:.{digits}f}'));self.reset_button.pack(side='left')
         self.trace=variable.trace_add('write',self.sync);self.bind('<Destroy>',self.cleanup)
     def slide(self,raw):
         value=max(self.lo,min(self.hi,round(float(raw)/self.step)*self.step))
@@ -74,26 +74,31 @@ class TuningPanel:
         self.connection_job=False;self.thread=None;self.disconnect=threading.Event();self.stop_requested=threading.Event();self.closed=False;self.closing=False
         self.connected=False;self.armed=False;self.last_state={};self.seq=0;self.last_line_at=0;self.live_timer=None
         self.profiles=[catalog.profile(p) for p in ('RS10P-Tuning','RS00-Tuning','Motors-Tuning')];self.uid_values={}
-        f=ttk.Frame(self.window,padding=16);f.pack(fill='both',expand=True)
-        ttk.Label(f,text='电机 · 交互跟踪示波器',font=('Microsoft YaHei UI',20,'bold')).pack(anchor='w')
-        ttk.Label(f,text='CAN1 / 1Mbps · PA12 TX / PA11 RX · 空载并固定外壳；双机为10P ID1 + 00 ID2。连接不会使能。',wraplength=1120).pack(anchor='w',pady=6)
+        import lab_style as lab
+        lab.header(self.window,'电机交互跟踪示波器','实机  /  CAN1')
+        f=ttk.Frame(self.window,padding=(14,7));f.pack(fill='both',expand=True)
+        ttk.Label(f,text='CAN1 / 1Mbps · PA12 TX / PA11 RX · 空载并固定外壳；双机为10P ID1 + 00 ID2。连接不会使能。',style='Info.Lab.TLabel',wraplength=940).pack(fill='x',pady=(0,4))
         bar=ttk.Frame(f);bar.pack(fill='x',pady=5)
-        self.choice=ttk.Combobox(bar,state='readonly',values=[p['name'] for p in self.profiles],width=42);self.choice.pack(side='left');self.choice.current(next((i for i,p in enumerate(self.profiles) if p['id']==selected),0))
-        self.port=ttk.Combobox(bar,state='readonly',width=44);self.port.pack(side='left',padx=8)
+        self.choice=ttk.Combobox(bar,state='readonly',values=[p['name'] for p in self.profiles],width=25);self.choice.pack(side='left',fill='x',expand=True);self.choice.current(next((i for i,p in enumerate(self.profiles) if p['id']==selected),0))
+        self.port=ttk.Combobox(bar,state='readonly',width=25);self.port.pack(side='left',fill='x',expand=True,padx=8)
         self.refresh_button=ttk.Button(bar,text='刷新串口',command=self.refresh);self.refresh_button.pack(side='left')
-        bar=ttk.Frame(f);bar.pack(fill='x',pady=8)
+        bar=ttk.Frame(f);bar.pack(fill='x',pady=3)
         self.prepare_button=ttk.Button(bar,text='1 编译并烧录',command=self.prepare);self.prepare_button.pack(side='left')
         self.connect_button=ttk.Button(bar,text='2 连接并复位',command=self.connect);self.connect_button.pack(side='left',padx=8)
         self.start_button=ttk.Button(bar,text='3 开始跟踪',command=self.arm,state='disabled');self.start_button.pack(side='left')
         self.stop_button=tk.Button(bar,text='立即停机',bg='#b42318',fg='white',command=self.stop,state='disabled');self.stop_button.pack(side='left',padx=10)
         ttk.Button(bar,text='VS Code 本实验项目',command=self.open_code).pack(side='right')
         self.disconnect_button=ttk.Button(bar,text='断开',command=self.disconnect_now,state='disabled');self.disconnect_button.pack(side='left')
-        self.layout=ttk.Panedwindow(f,orient='vertical');self.layout.pack(fill='both',expand=True)
-        controls=ttk.LabelFrame(self.layout,text='目标控制 · 切换模式须停机，再重新连接复位',padding=10);self.layout.add(controls,weight=1)
+        self.layout=ttk.Panedwindow(f,orient='vertical')
+        self.zoom_scope=ttk.Button(bar,text='展开波形',command=self.toggle_scope)
+        self.zoom_scope.pack(side='right',padx=6)
+        controls=ttk.LabelFrame(self.layout,text='目标控制 · 切换模式须停机，再重新连接复位',padding=(8,3));self.layout.add(controls,weight=0)
+        self.controls=controls
         self.mode=tk.StringVar(value='POS');self.mode_buttons=[]
+        mode_row=ttk.Frame(controls);mode_row.pack(fill='x')
         for value,label in [('POS','位置跟踪'),('SPD','独立速度目标')]:
-            b=ttk.Radiobutton(controls,text=label,value=value,variable=self.mode,command=self.mode_changed);b.pack(anchor='w');self.mode_buttons.append(b)
-        duration_row=ttk.Frame(controls);duration_row.pack(fill='x',pady=4)
+            b=ttk.Radiobutton(mode_row,text=label,value=value,variable=self.mode,command=self.mode_changed);b.pack(side='left',padx=(0,20));self.mode_buttons.append(b)
+        duration_row=mode_row
         ttk.Label(duration_row,text='运行时长 / 秒').pack(side='left');self.duration=tk.StringVar(value='60')
         self.duration_entry=ttk.Spinbox(duration_row,from_=1,to=300,increment=1,textvariable=self.duration,width=9);self.duration_entry.pack(side='left',padx=8)
         ttk.Label(duration_row,text='开始前设置；开发板计时。双机共用时长。').pack(side='left')
@@ -102,37 +107,56 @@ class TuningPanel:
         self.angle=tk.StringVar(value='0');self.speed_limit=tk.StringVar(value='0.2');self.velocity=tk.StringVar(value='0')
         self.sliders=[]
         for label,var,lo,hi,step,digits,reset in [('相对起点角度 / °',self.angle,-30,30,.1,1,0),('位置模式限速 / rad/s',self.speed_limit,.01,.3,.01,2,.2),('独立速度目标 / rad/s',self.velocity,-.3,.3,.01,2,0)]:
-            control=NumericSlider(self.primary_controls,label,var,lo,hi,step,digits,reset);control.pack(fill='x',pady=3);self.sliders.append(control)
+            control=NumericSlider(self.primary_controls,label,var,lo,hi,step,digits,reset);control.pack(fill='x',pady=1);self.sliders.append(control)
         self.secondary_controls=ttk.LabelFrame(self.control_columns,text='RS00 · ID2',padding=4)
         self.angle2=tk.StringVar(value='0');self.speed_limit2=tk.StringVar(value='0.2');self.velocity2=tk.StringVar(value='0');self.sliders2=[]
         for label,var,lo,hi,step,digits,reset in [('相对起点角度 / °',self.angle2,-30,30,.1,1,0),('位置限速 / rad/s',self.speed_limit2,.01,.3,.01,2,.2),('速度目标 / rad/s',self.velocity2,-.3,.3,.01,2,0)]:
-            control=NumericSlider(self.secondary_controls,label,var,lo,hi,step,digits,reset);control.pack(fill='x',pady=3);self.sliders2.append(control)
+            control=NumericSlider(self.secondary_controls,label,var,lo,hi,step,digits,reset);control.pack(fill='x',pady=1);self.sliders2.append(control)
         self.inputs=[control.entry for control in self.sliders]
         self.current_limit=tk.StringVar(value='5.3');self.current_limit2=tk.StringVar(value='4.7')
-        self.current_slider=NumericSlider(self.primary_controls,'限流 / A（开始前）',self.current_limit,.1,5.3,.01,2,5.3);self.current_slider.pack(fill='x',pady=3)
-        self.current_slider2=NumericSlider(self.secondary_controls,'限流 / A（开始前）',self.current_limit2,.1,4.7,.01,2,4.7);self.current_slider2.pack(fill='x',pady=3)
+        self.current_slider=NumericSlider(self.primary_controls,'限流 / A（开始前）',self.current_limit,.1,5.3,.01,2,5.3);self.current_slider.pack(fill='x',pady=1)
+        self.current_slider2=NumericSlider(self.secondary_controls,'限流 / A（开始前）',self.current_limit2,.1,4.7,.01,2,4.7);self.current_slider2.pack(fill='x',pady=1)
         row=ttk.Frame(controls);row.pack(fill='x',pady=5)
         self.apply_button=ttk.Button(row,text='应用目标',command=self.apply,state='disabled');self.apply_button.pack(side='left')
         ttk.Label(row,text='限流在开始前设置；运行中查看实际Iq和已回读限流。').pack(side='left',padx=12)
-        self.live=tk.BooleanVar(value=False);ttk.Checkbutton(controls,text='编辑后自动应用（200ms合并，须已手动开始）',variable=self.live).pack(anchor='w')
-        self.note=ttk.Label(controls,wraplength=1100);self.note.pack(anchor='w',pady=4)
-        self.current_readout=tk.StringVar(value='实际电流：等待反馈');ttk.Label(f,textvariable=self.current_readout,font=('Microsoft YaHei UI',11,'bold')).pack(anchor='w')
+        self.live=tk.BooleanVar(value=False);ttk.Checkbutton(row,text='编辑后自动应用（200ms合并，须已手动开始）',variable=self.live).pack(side='right')
+        self.note=ttk.Label(controls,wraplength=925);self.note.pack(anchor='w',pady=1)
+        readings=ttk.Frame(f);readings.pack(fill='x')
+        self.current_readout=tk.StringVar(value='实际电流：等待反馈');ttk.Label(readings,textvariable=self.current_readout,style='Heading.Lab.TLabel').pack(side='left')
         self.current_values={}
-        self.alarm=tk.StringVar(value='');ttk.Label(f,textvariable=self.alarm,foreground='#b42318',font=('Microsoft YaHei UI',12,'bold'),wraplength=1100).pack(anchor='w')
-        self.uid=tk.StringVar(value='UID：尚未读取');ttk.Label(f,textvariable=self.uid).pack(anchor='w')
-        self.status=tk.StringVar(value='未连接；先烧录所选电机的交互跟踪固件。');ttk.Label(f,textvariable=self.status,font=('Microsoft YaHei UI',11,'bold'),wraplength=1100).pack(anchor='w',pady=7)
-        self.folder=tk.StringVar(value='日志：尚未创建');ttk.Label(f,textvariable=self.folder).pack(anchor='w')
+        self.alarm=tk.StringVar(value='')
+        alarm_label=ttk.Label(f,textvariable=self.alarm,foreground='#b42318',font=(lab.FONT,-16,'bold'),wraplength=940)
+        def show_alarm(*_):
+            if self.alarm.get():
+                alarm_label.pack(fill='x',before=readings)
+            else:
+                alarm_label.pack_forget()
+        self.alarm_trace=self.alarm.trace_add('write',show_alarm)
+        self.uid=tk.StringVar(value='UID：尚未读取');ttk.Label(readings,textvariable=self.uid).pack(side='right')
+        self.status=tk.StringVar(value='未连接；先烧录所选电机的交互跟踪固件。');ttk.Label(f,textvariable=self.status,style='Info.Lab.TLabel',wraplength=930).pack(fill='x',pady=3)
+        self.folder=tk.StringVar(value='日志：尚未创建');self.layout.pack(fill='both',expand=True)
         tabs=ttk.Notebook(self.layout);self.layout.add(tabs,weight=2)
         self.scope_panes=ttk.Panedwindow(tabs,orient='horizontal');tabs.add(self.scope_panes,text='实时示波器')
         self.scope_frame=ttk.LabelFrame(self.scope_panes,text='电机1');self.scope_panes.add(self.scope_frame,weight=1)
         self.scope=TuningScope(self.scope_frame);self.scope.pack(fill='both',expand=True)
         self.scope_frame2=ttk.LabelFrame(self.scope_panes,text='RS00 · ID2');self.scope2=TuningScope(self.scope_frame2);self.scope2.pack(fill='both',expand=True)
         log=ttk.Frame(tabs);tabs.add(log,text='中文日志与原文')
+        ttk.Label(log,textvariable=self.folder,wraplength=900).pack(anchor='w')
         ttk.Button(log,text='日志说明',command=lambda:show_legend(self.window)).pack(anchor='e',padx=6,pady=3)
         self.output=scrolledtext.ScrolledText(log,height=8,font=('Consolas',9));self.output.pack(fill='both',expand=True)
+        lab.finish(f,lead=(self.connect_button,),stop=(self.stop_button,),logs=(self.output,))
         for var in (self.angle,self.speed_limit,self.velocity,self.angle2,self.speed_limit2,self.velocity2):var.trace_add('write',self.edited)
         self.choice.bind('<<ComboboxSelected>>',lambda _:self.profile_changed())
         self.profile_changed();self.mode_changed();self.refresh();self.window.protocol('WM_DELETE_WINDOW',self.close);self.timer=self.window.after(80,self.poll)
+    def toggle_scope(self):
+        # Leave alarms, connection state and stop controls visible in both views.
+        if str(self.controls) in self.layout.panes():
+            self.layout.forget(self.controls)
+            self.zoom_scope.configure(text='显示参数')
+        else:
+            self.layout.insert(0,self.controls,weight=0)
+            self.zoom_scope.configure(text='展开波形')
+
     def dual(self):return int(self.profile()['cmake_options'].get('PICO_TUNE_COUNT',1))==2
     def profile_changed(self):
         dual=self.dual();rated=4.7 if self.profile()['cmake_options'].get('PICO_TUNE_MODEL')=='RS00' and not dual else 5.3
@@ -354,6 +378,7 @@ class TuningPanel:
         else:self.destroy()
     def destroy(self):
         self.closed=True
+        self.alarm.trace_remove('write',self.alarm_trace)
         if self.live_timer:self.window.after_cancel(self.live_timer)
         try:self.window.after_cancel(self.timer)
         except Exception:pass

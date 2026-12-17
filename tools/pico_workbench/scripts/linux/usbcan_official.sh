@@ -3,8 +3,8 @@
 # System packages are installed only when missing, through local sudo authentication.
 set -euo pipefail
 
-project_dir=/mnt/data/STM32Projects/PICO_CAN
-source_dir='/mnt/data/Desk/2.正在处理文件/PICO/USBCANV2.12_Chinese'
+project_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
+source_dir="${PICO_USBCAN_SOURCE:-$HOME/USBCANV2.12_Chinese}"
 app_dir="$project_dir/tools/usbcan-official/USBCANV2.12_Chinese"
 prefix_dir="${XDG_DATA_HOME:-$HOME/.local/share}/pico-usbcan-official/wine64"
 serial_id=/dev/serial/by-id/usb-1a86_USB_Serial-if00-port0

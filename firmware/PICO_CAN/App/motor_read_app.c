@@ -1,5 +1,6 @@
 #include "protocol/robstride_spc.h"
 #include "motor_read_app.h"
+#include "status_pins.h"
 #include "transport/can_transport.h"
 #include <stdio.h>
 #include <string.h>
@@ -62,7 +63,7 @@ void MotorRead_Init(FDCAN_HandleTypeDef *can,UART_HandleTypeDef *uart) {
 #if defined(PICO_CAN_PIN_TRACE)
     CanPinTrace_Init();
 #endif
-    HAL_GPIO_WritePin(GPIOA,GPIO_PIN_5,GPIO_PIN_RESET);
+    StatusLed_Write(STATUS_GREEN, false);
     if (!can || !uart) return;
     char text[320];
     (void)snprintf(text,sizeof(text),
@@ -88,7 +89,7 @@ void MotorRead_Init(FDCAN_HandleTypeDef *can,UART_HandleTypeDef *uart) {
     ready=!uart_failed;
 }
 void MotorRead_Step(void) {
-    if (!ready || uart_failed) { HAL_GPIO_WritePin(GPIOA,GPIO_PIN_5,GPIO_PIN_RESET); return; }
+    if (!ready || uart_failed) { StatusLed_Write(STATUS_GREEN, false); return; }
     uint32_t now=HAL_GetTick();
     CanTransport_Service(now);
 #if defined(PICO_CAN_PIN_TRACE)
@@ -116,7 +117,7 @@ void MotorRead_Step(void) {
     if (!off && !uart_failed && !link_failed) MotorReader_Step(&g_motor_reader,now,send_read,NULL);
     bool fresh=!off && !uart_failed && !link_failed;
     for (uint8_t n=0;n<g_motor_reader.count;++n) fresh=fresh && g_motor_reader.nodes[n].valid==0x0FU;
-    HAL_GPIO_WritePin(GPIOA,GPIO_PIN_5,fresh?GPIO_PIN_SET:GPIO_PIN_RESET);
+    StatusLed_Write(STATUS_GREEN, fresh);
     if ((int32_t)(now-next_health)>=0) {
         CanTransportStats s=CanTransport_GetStats(); FDCAN_ErrorCountersTypeDef errors={0};
         bool counters=HAL_FDCAN_GetErrorCounters(bus,&errors)==HAL_OK;

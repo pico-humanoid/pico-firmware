@@ -1,4 +1,5 @@
 #include "can_bringup.h"
+#include "status_pins.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -98,8 +99,12 @@ void CanTest_Step(void) {
     uint32_t now = HAL_GetTick();
     if (g_can_test.result == 0 && g_can_test.fatal != 0) g_can_test.result = 2;
     if (g_can_test.result != 0) {
-        if (g_can_test.result == 1) HAL_GPIO_WritePin(GPIOA, GPIO_PIN_5, GPIO_PIN_SET);
-        else if (now - last_blink >= 150U) { last_blink = now; HAL_GPIO_TogglePin(GPIOA, GPIO_PIN_5); }
+        if (g_can_test.result == 1) StatusLed_Write(STATUS_GREEN, true);
+        else if (now - last_blink >= 150U) {
+            last_blink = now;
+            StatusLed_Write(STATUS_GREEN, false);
+            HAL_GPIO_TogglePin(GPIOB, STATUS_RED);
+        }
         return;
     }
     while (read_pos != write_pos) {
@@ -149,7 +154,7 @@ void CanTest_Step(void) {
         ++next_sequence;
         next_tx_ms = now + 100U;
     }
-    if (now - last_blink >= 500U) { last_blink = now; HAL_GPIO_TogglePin(GPIOA, GPIO_PIN_5); }
+    if (now - last_blink >= 500U) { last_blink = now; HAL_GPIO_TogglePin(GPIOB, STATUS_GREEN); }
     if (started && (int32_t)(now - start_ms) >= 13000) {
         FDCAN_ErrorCountersTypeDef errors = {0};
         FDCAN_ProtocolStatusTypeDef status = {0};

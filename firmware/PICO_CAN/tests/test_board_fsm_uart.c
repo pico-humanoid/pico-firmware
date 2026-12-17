@@ -1,5 +1,10 @@
 #include "board_fsm_app.h"
+#include "board_rc.h"
+static RcPulse pulse;
+void RcCapture_Start(void) {}
+RcPulse RcCapture_Read(void) { return pulse; }
 
+#include <assert.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <string.h>
@@ -9,11 +14,15 @@ static uint32_t now;
 static char output[4096];
 static size_t written;
 static bool inject_reset;
-static unsigned led;
+static unsigned led, red, buzzer;
 
 void HAL_GPIO_WritePin(unsigned port, unsigned pin, unsigned value)
 {
-    if (port == GPIOA && pin == GPIO_PIN_5) led = value;
+    assert(port == GPIOB);
+    if (pin == GPIO_PIN_1) led = value;
+    else if (pin == GPIO_PIN_2) red = value;
+    else if (pin == GPIO_PIN_0) buzzer = value;
+    else assert(0);
 }
 
 uint32_t HAL_GetTick(void)
@@ -59,13 +68,30 @@ static unsigned led_at(uint32_t tick)
     return led;
 }
 
+static void frames(unsigned width, unsigned count)
+{
+    while (count--) {
+        now += 20;
+        pulse = (RcPulse){pulse.sequence + 1, now, width, 20000};
+        BoardFsmApp_Step();
+    }
+}
+
+static void issue(const char *command)
+{
+    written = 0;
+    output[0] = 0;
+    receive_line(command);
+    BoardFsmApp_Step();
+}
+
 int main(void)
 {
     UART_HandleTypeDef uart = {LPUART1, {115200U, UART_WORDLENGTH_8B, UART_PARITY_NONE,
                                         UART_STOPBITS_1, UART_MODE_TX_RX}};
     BoardFsmApp_Init(&uart);
-    CHECK(led_at(299) == GPIO_PIN_RESET); // Self-check.
-    CHECK(led_at(300) == GPIO_PIN_SET);
+    CHECK(led_at(299) == GPIO_PIN_RESET && red && !buzzer); // Self-check.
+    CHECK(led_at(300) == GPIO_PIN_SET && !red && buzzer);
     CHECK(led_at(499) == GPIO_PIN_SET && led_at(500) == GPIO_PIN_RESET);
     CHECK(led_at(700) == GPIO_PIN_RESET && led_at(1499) == GPIO_PIN_RESET);
     CHECK(led_at(1500) == GPIO_PIN_SET); // One flash per group.
@@ -75,7 +101,7 @@ int main(void)
     BoardFsmApp_Step();
     CHECK(led == GPIO_PIN_RESET); // Waiting for a mode change.
     const uint32_t lock = now + 900;
-    CHECK(led_at(lock) == GPIO_PIN_RESET);
+    CHECK(led_at(lock) == GPIO_PIN_RESET && red && buzzer);
     CHECK(strstr(output, "fault=MODE_TIMEOUT"));
     CHECK(led_at(lock + 550) == GPIO_PIN_RESET && led_at(lock + 1100) == GPIO_PIN_RESET);
 
@@ -87,7 +113,7 @@ int main(void)
     now += 300;
     BoardFsmApp_Step();
     const char *locked = strstr(output, "command=ZERO,result=FAULT_LOCKED");
-    CHECK(locked);
+    CHECK(locked && !red && led && buzzer);
     const char *accepted = strstr(locked, "command=RESET,result=ACCEPTED");
     CHECK(accepted);
     const char *started = strstr(accepted, "state=SELF_CHECK,target=ZERO_TORQUE,pending=1");
@@ -125,5 +151,44 @@ int main(void)
     CHECK(led_at(debug + 400) == GPIO_PIN_SET && led_at(debug + 600) == GPIO_PIN_RESET);
     CHECK(led_at(debug + 800) == GPIO_PIN_SET && led_at(debug + 1000) == GPIO_PIN_RESET);
     CHECK(led_at(debug + 1200) == GPIO_PIN_RESET && led_at(debug + 2000) == GPIO_PIN_SET);
+    issue("RCON\n");
+    CHECK(strstr(output, "result=NOT_READY"));
+    issue("ZERO\n");
+    led_at(now + 300);
+    issue("RCON\n");
+    frames(1000, 4);
+    frames(1250, 1);
+    frames(1900, 2);
+    BoardFsmApp_Step();
+    issue("STATUS\n");
+    CHECK(strstr(output, "rc=WAIT") && !strstr(output, "pending=1"));
+    frames(1900, 1);
+    CHECK(strstr(output, "rc=ACTIVE,ch5=0"));
+    issue("DEBUG\n");
+    CHECK(strstr(output, "result=RC_CONTROL"));
+    frames(1500, 2);
+    CHECK(!strstr(output, "target=DAMPING"));
+    frames(1500, 16);
+    CHECK(strstr(output, "state=DAMPING,target=DAMPING,pending=0"));
+    frames(1000, 18);
+    issue("STATUS\n");
+    CHECK(strstr(output, "state=DEBUG_RESERVED") && strstr(output, "ch5=2"));
+    frames(1500, 3);
+    issue("ZERO\n");
+    CHECK(strstr(output, "target=ZERO_TORQUE,pending=1") && strstr(output, "rc=OFF"));
+    frames(1500, 20);
+    issue("RCON\n");
+    frames(2000, 3);
+    frames(1500, 3);
+    led_at(now + 99);
+    CHECK(!strstr(output, "fault=RC_LOST"));
+    led_at(now + 1);
+    CHECK(strstr(output, "fault=RC_LOST") && red && buzzer);
+    frames(1900, 4);
+    issue("ZERO\n");
+    CHECK(strstr(output, "result=FAULT_LOCKED"));
+    issue("RESET\n");
+    led_at(now + 300);
+    CHECK(strstr(output, "rc=OFF") && strstr(output, "state=ZERO_TORQUE"));
     return 0;
 }

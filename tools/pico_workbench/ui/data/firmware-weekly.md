@@ -162,24 +162,24 @@ BMS 在这组成功记录之前，也出现过首条查询超时。因此当前�
 
 | 内容 | 文件 |
 | --- | --- |
-| 当前设备验收总表及双设备实现说明 | `/home/zjy/PICO/pico-firmware/docs/device-read-validation.md` |
-| 历史内部回环、外部单触发核对及判据说明 | `/home/zjy/PICO/pico-firmware/docs/validation/2026-10-27.md` |
-| Linux 工具链与构建入口 | `/home/zjy/PICO/pico-firmware/docs/linux-toolchain.md` |
-| 硬件选脚、接线与图示入口 | `/home/zjy/PICO/pico-firmware/docs/hardware/README.md` |
-| G474→电源板历史 1M 窗口分析 | `/home/zjy/PICO/pico-firmware/logs/g474/20261101-164647-power-read-1m-fresh.analysis.json` |
-| USB-CAN→电源板 500K 原始记录 | `/home/zjy/PICO/pico-firmware/logs/usb-can/20261102-211204-975831-baud-validation.jsonl` |
-| 电源板 500K 离线分析及参数对比 | `/home/zjy/PICO/pico-firmware/logs/usb-can/20261102-211204-975831-baud-validation.analysis.json` |
-| USB-CAN→BMS 500K 原始记录 | `/home/zjy/PICO/pico-firmware/logs/usb-can/20261102-215849-134211-bms-read.jsonl` |
-| BMS 500K 离线分析 | `/home/zjy/PICO/pico-firmware/logs/usb-can/20261102-215849-134211-bms-read.analysis.json` |
-| G474→BMS 失败对照 | `/home/zjy/PICO/pico-firmware/logs/g474/20261102-2330-g474-bms-500k-txrx-fixed.log` |
-| G474→电源板 500K 失败对照 | `/home/zjy/PICO/pico-firmware/logs/g474/20261103-0036-g474-power-500k-term-on.log` |
-| 收发器带载排查记录 | `/home/zjy/PICO/pico-firmware/logs/g474/20261103-0109-pinloop-load-test.log` |
-| 双设备软件测试、构建、哈希与无硬件操作声明 | `/home/zjy/PICO/pico-firmware/logs/host/20261103-dual-500k-validation.json` |
-| 双设备调度源码 | `/home/zjy/PICO/pico-firmware/firmware/PICO_CAN/App/dual_device_reader.c` |
-| 双设备 ELF / HEX / BIN | `/home/zjy/PICO/pico-firmware/firmware/PICO_CAN/build/Linux-Dual-Read-500K/` |
-| 整体固件任务与异常验收规划 | `/home/zjy/PICO/pico-firmware/docs/firmware-development.md` |
-| 通信架构与关节查询草案 | `/home/zjy/PICO/pico-firmware/docs/communication/README.md` |
-| 跨组协作与配置工作表入口 | `/home/zjy/PICO/pico-firmware/docs/collaboration/README.md` |
+| 当前设备验收总表及双设备实现说明 | `~/PICO/pico-firmware/docs/device-read-validation.md` |
+| 历史内部回环、外部单触发核对及判据说明 | `~/PICO/pico-firmware/docs/validation/2026-10-27.md` |
+| Linux 工具链与构建入口 | `~/PICO/pico-firmware/docs/linux-toolchain.md` |
+| 硬件选脚、接线与图示入口 | `~/PICO/pico-firmware/docs/hardware/README.md` |
+| G474→电源板历史 1M 窗口分析 | `~/PICO/pico-firmware/logs/g474/20261101-164647-power-read-1m-fresh.analysis.json` |
+| USB-CAN→电源板 500K 原始记录 | `~/PICO/pico-firmware/logs/usb-can/20261102-211204-975831-baud-validation.jsonl` |
+| 电源板 500K 离线分析及参数对比 | `~/PICO/pico-firmware/logs/usb-can/20261102-211204-975831-baud-validation.analysis.json` |
+| USB-CAN→BMS 500K 原始记录 | `~/PICO/pico-firmware/logs/usb-can/20261102-215849-134211-bms-read.jsonl` |
+| BMS 500K 离线分析 | `~/PICO/pico-firmware/logs/usb-can/20261102-215849-134211-bms-read.analysis.json` |
+| G474→BMS 失败对照 | `~/PICO/pico-firmware/logs/g474/20261102-2330-g474-bms-500k-txrx-fixed.log` |
+| G474→电源板 500K 失败对照 | `~/PICO/pico-firmware/logs/g474/20261103-0036-g474-power-500k-term-on.log` |
+| 收发器带载排查记录 | `~/PICO/pico-firmware/logs/g474/20261103-0109-pinloop-load-test.log` |
+| 双设备软件测试、构建、哈希与无硬件操作声明 | `~/PICO/pico-firmware/logs/host/20261103-dual-500k-validation.json` |
+| 双设备调度源码 | `~/PICO/pico-firmware/firmware/PICO_CAN/App/dual_device_reader.c` |
+| 双设备 ELF / HEX / BIN | `~/PICO/pico-firmware/firmware/PICO_CAN/build/Linux-Dual-Read-500K/` |
+| 整体固件任务与异常验收规划 | `~/PICO/pico-firmware/docs/firmware-development.md` |
+| 通信架构与关节查询草案 | `~/PICO/pico-firmware/docs/communication/README.md` |
+| 跨组协作与配置工作表入口 | `~/PICO/pico-firmware/docs/collaboration/README.md` |
 
 补充说明：电源板 500K 的脚本汇总跨度为 69.913599 秒，离线分析为 69.913603 秒，差异来自所用时间字段；正文统一约写为 69.91 秒，不影响超过 60 秒的结论。USB-CAN 的 UART 2M 指电脑与适配器之间的串口速率，不是设备 CAN 总线速率；该适配器日志不提供 G474 同等的 TX_DONE、TEC/REC 证据。协议没有事务序号，迟到同 ID 回复的归属判断存在限制。
 

@@ -102,25 +102,37 @@ Windows 把设备名换成实际的 COM 口。如果这 279 字节是自定义�
 
 
 def add_uart_protocol(parent, start):
+    import tkinter as tk
+    import lab_style as lab
     pages = ttk.Notebook(parent)
     pages.pack(fill="both", expand=True)
-    run = ttk.Frame(pages, padding=10)
+    run = ttk.Frame(pages, padding=16, style="Sheet.TFrame")
     pages.add(run, text="运行实验")
     ttk.Label(run, text="NUCLEO-G474RE · ST-LINK USB · 115200 8N1",
-              style="CardTitle.TLabel").pack(anchor="w")
-    ttk.Label(run, text="连接开发板后，在上方选择开发板日志串口。依次编译、烧录，再接收 10 秒。",
+              style="Info.Lab.TLabel").pack(fill="x")
+    ttk.Label(run, text="连接开发板后，在主工作台选择开发板日志串口。依次编译、烧录，再接收 10 秒。",
               wraplength=810).pack(anchor="w", pady=(7, 3))
-    ttk.Label(run, text="每帧发送 279 字节测试数据。下方任务输出显示有效帧、CRC 错误和数据不符次数。",
+    ttk.Label(run, text="每帧发送 279 字节测试数据。主工作台的任务输出显示有效帧、CRC 错误和数据不符次数。",
               wraplength=810).pack(anchor="w", pady=(0, 10))
     buttons = ttk.Frame(run)
     buttons.pack(anchor="w")
     for label, kind in (("编译 279 字节固件", "build"), ("烧录固件", "flash"), ("接收并验证", "uart279")):
-        ttk.Button(buttons, text=label, command=lambda selected=kind: start(selected)).pack(side="left", padx=(0, 8))
+        button = ttk.Button(buttons, text=label, command=lambda selected=kind: start(selected))
+        button.pack(side="left", padx=(0, 8))
+    summary = ttk.Frame(run)
+    summary.pack(fill="x",pady=(24,0))
+    for i, (metric, value) in enumerate((("载荷长度","279 B"),("封包长度","293 B"),("接收时长","10 s"))):
+        summary.columnconfigure(i,weight=1,uniform="metrics")
+        card = tk.Frame(summary,bg="#edf4ff",padx=15,pady=12)
+        card.grid(row=0,column=i,sticky="ew",padx=4)
+        tk.Label(card,text=metric,bg="#edf4ff",fg="#405e81",font=(lab.FONT,-14)).pack(anchor="w")
+        tk.Label(card,text=value,bg="#edf4ff",fg=lab.BLUE,font=(lab.MONO,-22,"bold")).pack(anchor="w")
     frame_format = ttk.Frame(pages, padding=7)
     pages.add(frame_format, text="帧格式")
     add_frame_format(frame_format)
     add_text_page(pages, "STM32 发送", STM32_STEPS)
     add_text_page(pages, "上位机接收与验证", HOST_STEPS)
+    lab.finish(parent,lead=(button,))
 
 
 def add_text_page(pages, title, content):
@@ -129,7 +141,7 @@ def add_text_page(pages, title, content):
     text = scrolledtext.ScrolledText(page, wrap="word", height=14, padx=10, pady=8)
     text.pack(fill="both", expand=True)
     text.insert("1.0", content)
-    text.configure(state="disabled")
+    text.configure(state="disabled",relief="flat",bg="white",fg="#172b45",spacing3=4)
 
     def copy_content():
         page.clipboard_clear()
@@ -156,7 +168,7 @@ def add_frame_format(parent):
     details = scrolledtext.ScrolledText(parent, height=6, wrap="word", padx=8, pady=5)
     details.pack(fill="both", expand=True, pady=(7, 0))
     details.insert("1.0", DETAILS)
-    details.configure(state="disabled")
+    details.configure(state="disabled",relief="flat",bg="white",fg="#172b45",spacing3=3)
 
     links = ttk.Frame(parent)
     links.pack(fill="x", pady=(6, 0))

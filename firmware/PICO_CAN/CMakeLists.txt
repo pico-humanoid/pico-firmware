@@ -33,6 +33,10 @@ enable_language(C ASM)
 
 # Create an executable object type
 add_executable(${CMAKE_PROJECT_NAME})
+# Shared by the desktop console's firmware targets.
+option(PICO_LEDS_ACTIVE_LOW "Invert PB1 and PB2 for active-low LEDs" OFF)
+target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE ../../../../App/status)
+target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE PICO_LEDS_ACTIVE_LOW=$<BOOL:${PICO_LEDS_ACTIVE_LOW}>)
 
 # Add STM32CubeMX generated sources
 add_subdirectory(cmake/stm32cubemx)
@@ -71,7 +75,7 @@ target_link_libraries(${CMAKE_PROJECT_NAME}
 option(PICO_EXTERNAL_CAN "Use normal CAN mode instead of internal loopback" OFF)
 # Each image owns its HAL callbacks; never link bring-up and device transport together.
 set(PICO_APP "Bringup" CACHE STRING "Application: Bringup, BMS, Power, Dual, PowerBaud, PinLoop, Motor, Listen, Can3Bench")
-set_property(CACHE PICO_APP PROPERTY STRINGS Bringup BoardFsm Uart279 McuSim BMS Power Dual PowerBaud PinLoop Motor MotorEnable MotorSpeed MotorDualSpeed Listen Can3Bench Can1Periodic Can2Periodic Can3Periodic)
+set_property(CACHE PICO_APP PROPERTY STRINGS Bringup MotorFsm7 BoardFsm Uart279 McuSim BMS Power Dual PowerBaud PinLoop Motor MotorEnable MotorSpeed MotorDualSpeed Listen Can3Bench Can1Periodic Can2Periodic Can3Periodic)
 if(PICO_APP STREQUAL "McuSim")
     target_sources(${CMAKE_PROJECT_NAME} PRIVATE App/mcu_sim.c App/pid_motor_sim.c App/vendor/tinyframe/TinyFrame.c)
     target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE App/vendor/tinyframe)
@@ -80,8 +84,13 @@ elseif(PICO_APP STREQUAL "Uart279")
     target_sources(${CMAKE_PROJECT_NAME} PRIVATE App/uart279_bench.c App/vendor/tinyframe/TinyFrame.c)
     target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE App/vendor/tinyframe)
     target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE PICO_UART279=1)
+elseif(PICO_APP STREQUAL "MotorFsm7")
+    target_sources(PICO_CAN PRIVATE App/board_fsm.c App/mf7/mf7_control.c App/mf7/mf7_app.c App/mf7/mf7_can.c
+        App/mf7/upstream/Modules/motor_network.c App/mf7/upstream/Peripheral/rs_motor.c)
+    target_include_directories(PICO_CAN PRIVATE App/mf7 App/mf7/upstream)
+    target_compile_definitions(PICO_CAN PRIVATE PICO_MOTOR_FSM7=1)
 elseif(PICO_APP STREQUAL "BoardFsm")
-    target_sources(${CMAKE_PROJECT_NAME} PRIVATE App/board_fsm.c App/board_fsm_checks.c App/board_fsm_app.c)
+    target_sources(${CMAKE_PROJECT_NAME} PRIVATE App/board_fsm.c App/board_fsm_checks.c App/board_fsm_app.c App/board_rc.c)
     target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE PICO_BOARD_FSM=1)
     message(STATUS "Board FSM bench: UART + LED, simulated feedback only, no CAN")
 elseif(PICO_APP STREQUAL "PinLoop")

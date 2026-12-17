@@ -1,0 +1,65 @@
+{
+  "version": 3,
+  "configurePresets": [
+    {
+      "name": "base",
+      "hidden": true,
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "toolchainFile": "${sourceDir}/cmake/gcc-arm-none-eabi.cmake",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "PICO_RC_CH5_PIN": "PA0"
+      }
+    },
+    {
+      "name": "RcBench",
+      "inherits": "base",
+      "cacheVariables": {
+        "PICO_APP": "RcBench"
+      }
+    },
+    {
+      "name": "Robot14-FSM3",
+      "inherits": "base",
+      "cacheVariables": {
+        "PICO_APP": "Robot14",
+        "PICO_ROBOT_MEMBER_MASK": "0x000B"
+      }
+    },
+    {
+      "name": "Robot14-FSM7",
+      "inherits": "base",
+      "cacheVariables": {
+        "PICO_APP": "Robot14",
+        "PICO_ROBOT_MEMBER_MASK": "0x007F"
+      }
+    },
+    {
+      "name": "Robot14-FSM14",
+      "inherits": "base",
+      "cacheVariables": {
+        "PICO_APP": "Robot14",
+        "PICO_ROBOT_MEMBER_MASK": "0x3FFF"
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "RcBench",
+      "configurePreset": "RcBench"
+    },
+    {
+      "name": "Robot14-FSM3",
+      "configurePreset": "Robot14-FSM3"
+    },
+    {
+      "name": "Robot14-FSM7",
+      "configurePreset": "Robot14-FSM7"
+    },
+    {
+      "name": "Robot14-FSM14",
+      "configurePreset": "Robot14-FSM14"
+    }
+  ]
+}

@@ -38,6 +38,27 @@ def _all_builtins():
          "cmake_options": {"PICO_APP": "Can3Bench"}, "board_baud": 115200, "capture_seconds": 25, "builtin": True},
     ]
     device_root = ROOT / "projects/pico-firmware/firmware/PICO_CAN"
+    zjy = ROOT / "projects/pico-firmware-zjy/firmware/PICO_CAN"
+    if (zjy / "App/rc_bench.c").is_file():
+        for ident, name, description, options in (
+            ("RcBench", "CH5 遥控台架 · RcBench · 无电机",
+             "PA0 接 CH5，先保持 0 档。关闭 CAN，模拟单成员。采集 RC_TEST 文本，115200 8N1。",
+             {"PICO_APP": "RcBench"}),
+            ("Robot14-FSM3", "Robot14-FSM3 · 单腿三电机 · CAN2",
+             "CAN2 仅控制 RS00 ID 1、2 和 RS10P ID 4。排除 ID 5。PA0 接 CH5，B 先保持 0 档，1 档会使能三台进入阻尼。请固定支撑并准备硬件急停。",
+             {"PICO_APP": "Robot14", "PICO_ROBOT_MEMBER_MASK": "0x000B"}),
+            ("Robot14-FSM7", "Robot14-FSM7 · 7 电机 · CAN2",
+             "ID 1–7 接 CAN2。CAN3 仍会初始化，可能发送探测或停机帧。CAN1 接电源和 BMS。采集入口打开 Robot14 调参窗口。",
+             {"PICO_APP": "Robot14", "PICO_ROBOT_MEMBER_MASK": "0x007F"}),
+            ("Robot14-FSM14", "Robot14-FSM14 · 14 电机 · CAN2 / CAN3",
+             "ID 1–7 接 CAN2，8–14 接 CAN3。CAN1 接电源和 BMS。采集入口打开 Robot14 调参窗口。",
+             {"PICO_APP": "Robot14", "PICO_ROBOT_MEMBER_MASK": "0x3FFF"}),
+        ):
+            items.append({"id": ident, "name": name, "description": description,
+                          "base_mode": "Custom", "project_dir": str(zjy), "build_type": "Debug",
+                          "elf_name": "PICO_CAN.elf", "toolchain": "cmake/gcc-arm-none-eabi.cmake",
+                          "cmake_options": dict(options, PICO_RC_CH5_PIN="PA0"),
+                          "board_baud": 115200, "builtin": True})
     if (device_root / "App/mcu_sim.c").is_file():
         items.append({
             "id": "McuSim", "name": "实体 MCU 替代虚拟 MCU · Linux 联调",
@@ -54,10 +75,18 @@ def _all_builtins():
             "elf_name": "PICO_CAN.elf", "toolchain": "cmake/gcc-arm-none-eabi.cmake",
             "cmake_options": {"PICO_APP": "Uart279"}, "board_baud": 115200, "builtin": True,
         })
+    if (device_root / "App/mf7/mf7_app.c").is_file():
+        items.append({
+            "id": "MotorFsm7", "name": "七电机实机状态机 · MF7 · CAN2",
+            "description": "原 MF7 文本协议，CAN2 单总线。使用七电机实机状态机窗口，保留原 Kd 调节和手动启用。",
+            "base_mode": "Custom", "project_dir": str(device_root), "build_type": "Release",
+            "elf_name": "PICO_CAN.elf", "toolchain": "cmake/gcc-arm-none-eabi.cmake",
+            "cmake_options": {"PICO_APP": "MotorFsm7"}, "board_baud": 115200, "builtin": True,
+        })
     if (device_root / "App/board_fsm_app.c").is_file():
         items.append({
             "id": "BoardFsm", "name": "状态机单板验证",
-            "description": "只接开发板和 ST-LINK USB。验证自检、零力矩、阻尼、调试预留和超时恢复，电机反馈为模拟值。",
+            "description": "支持串口或 CH5 遥控切换状态机。可选接收机 PWM 接 PA0，电机反馈为模拟值。",
             "base_mode": "Custom", "project_dir": str(device_root), "build_type": "Debug",
             "elf_name": "PICO_CAN.elf", "toolchain": "cmake/gcc-arm-none-eabi.cmake",
             "cmake_options": {"PICO_APP": "BoardFsm"}, "board_baud": 115200, "builtin": True,
@@ -140,10 +169,18 @@ def _all_builtins():
         'description':'双机同模式、独立目标及波形；位置1–300秒、速度1–60秒，限流各0.5A。两台准备完成再使能，任一异常联动停机。',
         'base_mode':'Custom','project_dir':str(device_root),'build_type':'Debug','elf_name':'PICO_CAN.elf','toolchain':'cmake/gcc-arm-none-eabi.cmake',
         'cmake_options':{'PICO_APP':'MotorTuning','PICO_TUNE_COUNT':2,'PICO_TUNE_MOTOR_ID':1,'PICO_TUNE_MODEL':'RS10P'},'board_baud':115200,'builtin':True})
+    # Archived diagnostic records still refer to these IDs. Keep them out of the UI.
+    for model, motor_id in (("RS10P", 1), ("RS00", 2)):
+        items.append({"id": model + "-Position-Diag", "name": model + " 停机位置诊断（历史配置）",
+                      "base_mode": "Custom", "project_dir": str(device_root), "build_type": "Debug",
+                      "elf_name": "PICO_CAN.elf", "toolchain": "cmake/gcc-arm-none-eabi.cmake",
+                      "cmake_options": {"PICO_APP": "MotorPositionDiag",
+                                        "PICO_DIAG_MOTOR_ID": motor_id, "PICO_DIAG_MODEL": model},
+                      "board_baud": 115200, "builtin": True})
     return items
 
 
-RETIRED = {'RS00-Enable-CAN1','RS10P-Enable-CAN1','RS10P-Speed-0700mA'}
+RETIRED = {'RS10P-Position-Diag','RS00-Position-Diag','RS00-Enable-CAN1','RS10P-Enable-CAN1','RS10P-Speed-0700mA'}
 
 def builtins():
     return [p for p in _all_builtins() if p['id'] not in RETIRED]

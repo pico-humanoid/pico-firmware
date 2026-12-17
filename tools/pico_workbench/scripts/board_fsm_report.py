@@ -5,6 +5,7 @@ import time
 from board_fsm_protocol import FAULT_NAMES, MODE_NAMES, REPLY, VERIFY_STEPS, parse_state
 
 COMMANDS = {
+    "RCON": "启用 CH5，等待零档接管",
     "RESET": "重新执行自检，检查后回到零力矩",
     "TEST": "运行板端五项内置逻辑检查",
     "DAMP": "请求切换到阻尼",
@@ -15,6 +16,8 @@ COMMANDS = {
     "STATUS": "读取当前状态", "HELP": "读取支持的指令",
 }
 REPLIES = {
+    "NOT_READY": "请先返回零力矩再启用遥控",
+    "RC_CONTROL": "请先请求零力矩退出遥控",
     "ACCEPTED": "已受理，仍需等待两路模拟确认才能完成切换",
     "ALREADY": "已经处于请求的模式，无需切换",
     "BUSY": "当前仍在等待确认，本条请求被拒绝",
@@ -37,6 +40,15 @@ CASES = {
 def led_text(state):
     mode = state["state"]
     waiting = state["pending"] == "1"
+    if state.get("io") == "PB1_PB2_PB0":
+        if mode == "FAULT_LOCKED":
+            return "红灯快闪，每 2 秒双鸣"
+        if mode == "SELF_CHECK":
+            return "红灯亮，绿灯短亮，静音"
+        if waiting:
+            return "红灯慢闪，静音"
+        flashes = {"ZERO_TORQUE": 1, "DAMPING": 2, "DEBUG_RESERVED": 3}[mode]
+        return f"绿灯每组闪 {flashes} 下，进入时短鸣 {flashes} 声"
     if state.get("led_scheme") == "COUNTED":
         flashes = {"ZERO_TORQUE": 1, "DAMPING": 2, "DEBUG_RESERVED": 3}.get(mode, 0)
         return f"每组闪 {flashes} 下" if not waiting and flashes else "熄灭"
@@ -68,7 +80,7 @@ LEGEND = """这里验证的是开发板上的状态机逻辑。电机1、2都是
 [逻辑用例] 固件内部的单项程序检查。PASS只表示这一项通过。
 [内置检查] 五项板端逻辑检查的汇总，不代表整套串口验证通过。
 [故障注入] 一键验证主动安排漏回确认，用来检查保护功能。
-[观察灯光] 一键验证短暂停留，方便观察 LD2 是否闪烁。状态以串口记录为准。
+[观察灯光] 一键验证短暂停留，方便观察绿灯 是否闪烁。状态以串口记录为准。
 [预期保护] 在指定故障测试中看到的超时锁定或拒绝请求；需完成本步骤才算通过。
 [异常报警] 测试预期之外的故障、报文异常或拒绝请求，需要检查。
 [步骤开始 / 步骤通过 / 步骤失败] 对应上方8项验收表。
@@ -97,10 +109,11 @@ SELF_CHECK_TIMEOUT为自检确认超时，LOCAL_CHECK_FAILED为板端本地检�
 drop_next  下一次故意漏回哪路确认，0=不丢，1=电机1，2=电机2。开始切换后清零，
 所以drop_next=0不代表本次故障注入已经结束。
 
-板载用户灯 LD2（PA5）
+底板绿灯 PB1、红灯 PB2 和有源蜂鸣器 PB0
 led_scheme=COUNTED：零力矩每组闪 1 下，阻尼 2 下，调试预留 3 下。
 每下亮 0.2 秒，组内间隔 0.2 秒；每组闪完停 1 秒，再重复。
-自检、等待切换确认和故障锁定期间熄灭；界面会显示具体状态。
+进入稳定模式时短鸣相同次数，只响一组。自检时红灯亮、绿灯短亮。切换等待时红灯慢闪。
+故障锁定期间红灯快闪，每 2 秒双鸣，重新自检时停止。界面按状态推算，需在底板观察。
 旧日志可能带 led_scheme=SIMPLE、GROUPED 或不含该字段，仍按对应固件解释。
 """
 
@@ -172,6 +185,8 @@ class FsmReport:
             explanation = ("已收到重新自检指令，接下来检查自检状态和两路模拟确认"
                            if (command, result) == ("RESET", "ACCEPTED")
                            else REPLIES.get(result, "未知答复代码，请查看原始报文"))
+            if (command, result) == ("RCON", "ACCEPTED"):
+                explanation = "已启用 CH5，请拨到 0 档等待接管"
             self.emit(label, f"{command} → {result}：{explanation}。")
         elif line.startswith("# FSM_CASE,"):
             parts = line.split(",")
@@ -196,7 +211,8 @@ class FsmReport:
             self.emit("未识别报文", "收到尚未翻译的内容，已保留原始记录：" + line)
 
     def _state(self, state):
-        key = tuple(state.get(k) for k in ("state", "target", "pending", "ack1", "ack2", "fault", "drop_next", "led_scheme"))
+        indicator = ("声光预期为" if state.get("io") else "用户灯") + led_text(state)
+        key = tuple(state.get(k) for k in ("state", "target", "pending", "ack1", "ack2", "fault", "drop_next", "led_scheme", "io"))
         now = time.monotonic()
         unchanged = key == self.previous
         if unchanged and now - self.last_heartbeat < 10:
@@ -210,13 +226,13 @@ class FsmReport:
                         and state["ack1"] == "1" and state["ack2"] == "0"
                         and state["target"] == "DAMPING")
             label = "预期保护" if expected else "异常报警"
-            text = f"故障锁定，{FAULT_NAMES[state['fault']]}；目标{target}未到达。{acks}。用户灯{led_text(state)}。"
+            text = f"故障锁定，{FAULT_NAMES[state['fault']]}；目标{target}未到达。{acks}。{indicator}。"
             if expected:
                 text += "这是漏回确认测试的预期现象；后续还需验证锁定和恢复。"
         elif state["pending"] == "1":
             label = "等待确认"
-            text = f"当前{current} → 目标{target}，切换尚未完成。{acks}。用户灯{led_text(state)}。"
+            text = f"当前{current} → 目标{target}，切换尚未完成。{acks}。{indicator}。"
         else:
             label = "状态心跳" if unchanged else "状态到达"
-            text = f"当前{current}，不再等待确认，{acks}，{FAULT_NAMES[state['fault']]}。用户灯{led_text(state)}。"
+            text = f"当前{current}，不再等待确认，{acks}，{FAULT_NAMES[state['fault']]}。{indicator}。"
         self.emit(label, prefix + text)

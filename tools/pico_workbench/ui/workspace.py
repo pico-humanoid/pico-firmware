@@ -19,6 +19,14 @@ def prepare(mode):
         ["App/can_bringup.c", "Core/Src/main.c"])
     if app == "Motor":
         candidates = ["App/motor_read_app.c", "App/motor_reader.c", "App/protocol/motor_protocol.c"]
+    elif app == "RcBench":
+        candidates = ["App/rc_bench.c"]
+    elif app == "Robot14":
+        candidates = ["App/robot/Application/robot_app.c"]
+    elif app == "MotorPositionDiag":
+        candidates = ["App/motor_position_diag_app.c"]
+    elif app == "MotorFsm7":
+        candidates = ["App/mf7/mf7_app.c"]
     elif app == "BoardFsm":
         candidates = ["App/board_fsm.c", "App/board_fsm_app.c"]
     elif app in ("MotorDualSpeed","MotorDualFault"):

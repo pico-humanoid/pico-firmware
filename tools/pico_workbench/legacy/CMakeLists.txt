@@ -33,6 +33,10 @@ enable_language(C ASM)
 
 # Create an executable object type
 add_executable(${CMAKE_PROJECT_NAME})
+# Shared by the desktop console's firmware targets.
+option(PICO_LEDS_ACTIVE_LOW "Invert PB1 and PB2 for active-low LEDs" OFF)
+target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE App/status)
+target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE PICO_LEDS_ACTIVE_LOW=$<BOOL:${PICO_LEDS_ACTIVE_LOW}>)
 
 # Add STM32CubeMX generated sources
 add_subdirectory(cmake/stm32cubemx)

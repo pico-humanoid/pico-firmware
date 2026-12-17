@@ -26,7 +26,10 @@ typedef struct { uint32_t TxErrorCnt, RxErrorCnt; } FDCAN_ErrorCountersTypeDef;
 typedef struct { int dummy; } UART_HandleTypeDef;
 typedef enum { GPIO_PIN_RESET, GPIO_PIN_SET } GPIO_PinState;
 #define GPIOA ((void *)1)
-#define GPIO_PIN_5 32U
+#define GPIOB ((void *)2)
+#define GPIO_PIN_0 1U
+#define GPIO_PIN_1 2U
+#define GPIO_PIN_2 4U
 #define GPIO_PIN_8 (1U << 8)
 #define GPIO_PIN_11 (1U << 11)
 #define GPIO_PIN_12 (1U << 12)

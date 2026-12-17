@@ -14,7 +14,7 @@ typedef enum {
 
 typedef enum {
     BOARD_FSM_NO_FAULT, BOARD_FSM_LOCAL_CHECK_FAILED,
-    BOARD_FSM_SELF_CHECK_TIMEOUT, BOARD_FSM_MODE_TIMEOUT
+    BOARD_FSM_SELF_CHECK_TIMEOUT, BOARD_FSM_MODE_TIMEOUT, BOARD_FSM_RC_LOST
 } BoardFsmFault;
 
 typedef enum {
@@ -26,7 +26,7 @@ typedef struct {
     BoardFsmMode state;
     BoardFsmMode target;
     BoardFsmFault fault;
-    uint32_t started_ms;
+    uint32_t started_ms, entered_ms;
     uint8_t acks;
     bool pending;
 } BoardFsm;
@@ -34,6 +34,7 @@ typedef struct {
 void BoardFsm_Begin(BoardFsm *fsm, uint32_t now, bool local_ok);
 BoardFsmReply BoardFsm_Request(BoardFsm *fsm, BoardFsmMode mode, uint32_t now);
 void BoardFsm_Step(BoardFsm *fsm, uint32_t now, uint8_t confirmed);
+bool BoardFsm_LedOn(const BoardFsm *fsm, uint32_t now);
 const char *BoardFsm_ModeName(BoardFsmMode mode);
 const char *BoardFsm_FaultName(BoardFsmFault fault);
 

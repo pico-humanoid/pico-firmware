@@ -1,5 +1,9 @@
 #include "board_fsm_app.h"
 #include "board_fsm.h"
+#include "board_rc.h"
+#include "board_signals.h"
+
+static BoardSignals signals;
 #include "board_fsm_checks.h"
 
 #include <stdio.h>
@@ -7,6 +11,14 @@
 
 static UART_HandleTypeDef *serial;
 static BoardFsm fsm;
+enum { RC_OFF, RC_WAIT, RC_ACTIVE, RC_LOST };
+static struct {
+    unsigned control, count;
+    uint32_t last_stable;
+    RcPulse pulse;
+    BoardFsmMode candidate;
+} rc;
+static const char *const owners[] = {"OFF", "WAIT", "ACTIVE", "LOST"};
 static uint8_t drop_next;
 static uint8_t drop_active;
 static bool built_in_checks_ok;
@@ -15,7 +27,7 @@ static char input[24];
 static size_t input_used;
 static bool discard_line;
 
-static void update_led(uint32_t now);
+static void update_signals(uint32_t now);
 
 // The IRQ only stores bytes. The main loop parses lines and sends replies.
 enum { RX_CAPACITY = 128 };
@@ -55,14 +67,17 @@ static void send(const char *text)
 
 static void status(void)
 {
-    char line[220];
+    char line[320];
     (void)snprintf(line, sizeof line,
         "# FSM_STATE,t_ms=%lu,source=SIMULATED,state=%s,target=%s,pending=%u,"
-        "ack1=%u,ack2=%u,fault=%s,drop_next=%u,led_scheme=COUNTED\r\n",
+        "ack1=%u,ack2=%u,fault=%s,drop_next=%u,led_scheme=COUNTED,io=PB1_PB2_PB0,"
+        "rc=%s,ch5=%d,width_us=%lu,period_us=%lu\r\n",
         (unsigned long)HAL_GetTick(), BoardFsm_ModeName(fsm.state),
         BoardFsm_ModeName(fsm.target), (unsigned)fsm.pending,
         (unsigned)((fsm.acks & 1U) != 0U), (unsigned)((fsm.acks & 2U) != 0U),
-        BoardFsm_FaultName(fsm.fault), (unsigned)drop_next);
+        BoardFsm_FaultName(fsm.fault), (unsigned)drop_next, owners[rc.control],
+        rc.count == 3 ? (int)rc.candidate - (int)BOARD_FSM_ZERO_TORQUE : -1,
+        (unsigned long)rc.pulse.width_us, (unsigned long)rc.pulse.period_us);
     send(line);
 }
 
@@ -81,8 +96,9 @@ static void begin(uint32_t now)
 {
     drop_active = drop_next;
     drop_next = 0;
+    memset(&rc, 0, sizeof rc);
     BoardFsm_Begin(&fsm, now, board_check());
-    update_led(now);
+    update_signals(now);
     status();
 }
 
@@ -122,12 +138,73 @@ static void reply(const char *command, const char *reason)
 
 static void help(void)
 {
-    send("# FSM_COMMANDS: STATUS | ZERO | DAMP | DEBUG | MISS1 | MISS2 | RESET | TEST | HELP\r\n");
+    send("# FSM_COMMANDS: STATUS | RCON | ZERO | DAMP | DEBUG | MISS1 | MISS2 | RESET | TEST | HELP\r\n");
+}
+
+static BoardFsmMode decode(RcPulse p)
+{
+    if (p.period_us >= 8000 && p.period_us <= 30000) {
+        if (p.width_us >= 1800 && p.width_us <= 2100) return BOARD_FSM_ZERO_TORQUE;
+        if (p.width_us >= 1350 && p.width_us <= 1650) return BOARD_FSM_DAMPING;
+        if (p.width_us >= 900 && p.width_us <= 1200) return BOARD_FSM_DEBUG_RESERVED;
+    }
+    return BOARD_FSM_FAULT;
+}
+
+static void remote_step(RcPulse p, uint32_t now)
+{
+    if (fsm.state == BOARD_FSM_FAULT || rc.control == RC_OFF) return;
+    if (rc.control == RC_ACTIVE && now - rc.last_stable >= 100U) {
+        rc.control = RC_LOST;
+        rc.count = 0;
+        fsm.state = BOARD_FSM_FAULT;
+        fsm.fault = BOARD_FSM_RC_LOST;
+        fsm.pending = false;
+        return;
+    }
+    if (now - p.at_ms > 30U) {
+        rc.count = 0;
+        rc.pulse.width_us = rc.pulse.period_us = 0;
+        return;
+    }
+    if (p.sequence == rc.pulse.sequence) return;
+    BoardFsmMode mode = decode(p);
+    if (p.sequence - rc.pulse.sequence != 1 || p.at_ms - rc.pulse.at_ms > 32U ||
+        rc.candidate != mode) rc.count = 0;
+    rc.pulse = p;
+    rc.candidate = mode;
+    if (mode == BOARD_FSM_FAULT) {
+        rc.count = 0;
+        return;
+    }
+    if (rc.count < 3) ++rc.count;
+    if (rc.count < 3 || (rc.control == RC_WAIT && mode != BOARD_FSM_ZERO_TORQUE)) return;
+    rc.control = RC_ACTIVE;
+    rc.last_stable = p.at_ms;
+    // Withdraw an unconfirmed request when the switch changes.
+    if (fsm.pending && fsm.target != mode) {
+        fsm.pending = false;
+        fsm.target = fsm.state;
+        fsm.acks = BOARD_FSM_ALL_ACKS;
+    }
+    if (BoardFsm_Request(&fsm, mode, now) == BOARD_FSM_ACCEPTED) {
+        drop_active = drop_next;
+        drop_next = 0;
+    }
 }
 
 static void command(uint32_t now)
 {
     if (strcmp(input, "STATUS") == 0) {
+        status();
+    } else if (strcmp(input, "RCON") == 0) {
+        if (fsm.pending || fsm.state != BOARD_FSM_ZERO_TORQUE || rc.control != RC_OFF) {
+            reply(input, "NOT_READY");
+        } else {
+            rc.control = RC_WAIT;
+            rc.pulse.sequence = RcCapture_Read().sequence;
+            reply(input, "ACCEPTED");
+        }
         status();
     } else if (strcmp(input, "HELP") == 0) {
         help();
@@ -156,11 +233,24 @@ static void command(uint32_t now)
             reply("UNKNOWN", "BAD_COMMAND");
             return;
         }
+        if (rc.control != RC_OFF && fsm.state != BOARD_FSM_FAULT) {
+            if (mode != BOARD_FSM_ZERO_TORQUE) {
+                reply(input, "RC_CONTROL");
+                status();
+                return;
+            }
+            memset(&rc, 0, sizeof rc);
+            if (fsm.pending) {
+                fsm.pending = false;
+                fsm.target = fsm.state;
+                fsm.acks = BOARD_FSM_ALL_ACKS;
+            }
+        }
         const BoardFsmReply response = BoardFsm_Request(&fsm, mode, now);
         if (response == BOARD_FSM_ACCEPTED) {
             drop_active = drop_next;
             drop_next = 0;
-            update_led(now);
+            update_signals(now);
         }
         reply(input, reply_name(response));
         status();
@@ -207,44 +297,23 @@ static void receive(void)
     }
 }
 
-static void update_led(uint32_t now)
+static void update_signals(uint32_t now)
 {
-    enum { ON_MS = 200, GAP_MS = 200, GROUP_PAUSE_MS = 1000 };
-    static unsigned previous_count;
-    static uint32_t group_start_ms;
-
-    unsigned count = 0;
-    if (!fsm.pending) {
-        if (fsm.state == BOARD_FSM_ZERO_TORQUE) count = 1;
-        else if (fsm.state == BOARD_FSM_DAMPING) count = 2;
-        else if (fsm.state == BOARD_FSM_DEBUG_RESERVED) count = 3;
-    }
-    if (count != previous_count) {
-        previous_count = count;
-        group_start_ms = now;
-    }
-
-    bool on = false;
-    if (count != 0U) {
-        const uint32_t slot_ms = ON_MS + GAP_MS;
-        const uint32_t end_of_flashes = (count - 1U) * slot_ms + ON_MS;
-        const uint32_t phase = (now - group_start_ms) % (end_of_flashes + GROUP_PAUSE_MS);
-        group_start_ms = now - phase;
-        on = phase < end_of_flashes && phase % slot_ms < ON_MS;
-    }
-    HAL_GPIO_WritePin(GPIOA, GPIO_PIN_5, on ? GPIO_PIN_SET : GPIO_PIN_RESET);
+    BoardSignals_Update(&signals, &fsm, SIGNAL_FSM, now);
 }
 
 void BoardFsmApp_Init(UART_HandleTypeDef *uart)
 {
+    signals = (BoardSignals){0};
     serial = uart;
+    RcCapture_Start();
     __HAL_UART_SEND_REQ(serial, UART_RXDATA_FLUSH_REQUEST);
     __HAL_UART_CLEAR_FLAG(serial, UART_CLEAR_OREF | UART_CLEAR_FEF | UART_CLEAR_NEF);
     HAL_NVIC_SetPriority(LPUART1_IRQn, 0, 0);
     __HAL_UART_ENABLE_IT(serial, UART_IT_ERR);
     __HAL_UART_ENABLE_IT(serial, UART_IT_RXNE);
     HAL_NVIC_EnableIRQ(LPUART1_IRQn);
-    send("# PICO_BOARD_FSM=1,source=SIMULATED,can=OFF,motor_commands=OFF,uart_rx=IRQ,led_scheme=COUNTED\r\n");
+    send("# PICO_BOARD_FSM=1,source=SIMULATED,can=OFF,motor_commands=OFF,uart_rx=IRQ,led_scheme=COUNTED,io=PB1_PB2_PB0\r\n");
     help();
     built_in_checks_ok = run_checks();
     last_status_ms = HAL_GetTick();
@@ -253,12 +322,17 @@ void BoardFsmApp_Init(UART_HandleTypeDef *uart)
 
 void BoardFsmApp_Step(void)
 {
+    const RcPulse pulse = RcCapture_Read();
     const uint32_t now = HAL_GetTick();
     const BoardFsm before = fsm;
+    const unsigned owner = rc.control;
+    remote_step(pulse, now);
     const uint8_t simulated = BoardFsm_SimulatedAcks(now - fsm.started_ms, drop_active);
     BoardFsm_Step(&fsm, now, simulated);
-    update_led(now);
-    if (fsm.state != before.state || fsm.acks != before.acks || now - last_status_ms >= 1000U) {
+    update_signals(now);
+    if (fsm.state != before.state || fsm.target != before.target || owner != rc.control ||
+        fsm.acks != before.acks || now - last_status_ms >= (rc.control == RC_WAIT ||
+        rc.control == RC_ACTIVE ? 250U : 1000U)) {
         last_status_ms = now;
         status();
     }

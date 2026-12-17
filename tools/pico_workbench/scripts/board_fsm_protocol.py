@@ -8,10 +8,10 @@ RESULT = "# FSM_TEST_RESULT=PASS,scope=BOARD_LOGIC_ONLY"
 
 TARGETS = {"ZERO_TORQUE", "DAMPING", "DEBUG_RESERVED"}
 MODES = TARGETS | {"SELF_CHECK", "FAULT_LOCKED"}
-FAULTS = {"NONE", "LOCAL_CHECK_FAILED", "SELF_CHECK_TIMEOUT", "MODE_TIMEOUT"}
+FAULTS = {"NONE", "LOCAL_CHECK_FAILED", "SELF_CHECK_TIMEOUT", "MODE_TIMEOUT", "RC_LOST"}
 MODE_NAMES = {"SELF_CHECK": "自检", "ZERO_TORQUE": "零力矩", "DAMPING": "阻尼",
               "DEBUG_RESERVED": "调试预留", "FAULT_LOCKED": "故障锁定"}
-FAULT_NAMES = {"NONE": "无故障", "LOCAL_CHECK_FAILED": "板端自检失败",
+FAULT_NAMES = {"RC_LOST": "CH5 信号丢失，请重新自检", "NONE": "无故障", "LOCAL_CHECK_FAILED": "板端自检失败",
                "SELF_CHECK_TIMEOUT": "自检确认超时", "MODE_TIMEOUT": "模式切换确认超时"}
 VERIFY_STEPS = (
     ("自检进入零力矩", "两路模拟确认都收到，进入零力矩"),
@@ -35,6 +35,19 @@ def parse_state(line):
             or not fields.get("t_ms", "").isdigit()):
         return None
     return fields
+
+
+def control_allowed(state, command):
+    if not state:
+        return False
+    remote = state.get("rc") in ("WAIT", "ACTIVE", "LOST")
+    if state["pending"] == "1":
+        return remote and command == "ZERO"
+    if command == "RCON":
+        return state.get("rc") == "OFF" and state["state"] == "ZERO_TORQUE"
+    if remote and command in ("DAMP", "DEBUG", "VERIFY"):
+        return False
+    return command not in ("DAMP", "DEBUG", "ZERO") or state["state"] != "FAULT_LOCKED"
 
 
 class Bench:
@@ -160,7 +173,7 @@ class Bench:
         while time.monotonic() < deadline:
             state = parse_state(self.read_message())
             if state and (state["state"] != mode or state["pending"] != "0"):
-                raise RuntimeError(f"观察 LD2 期间离开了{MODE_NAMES[mode]}状态。")
+                raise RuntimeError(f"观察状态灯 期间离开了{MODE_NAMES[mode]}状态。")
 
     def step(self, index, status, detail=""):
         if self.on_step:
@@ -243,3 +256,5 @@ def verify(bench, *, on_observe=None):
         raise
     finally:
         bench.on_step = original
+
+

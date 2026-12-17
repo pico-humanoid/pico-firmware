@@ -3,13 +3,12 @@ import os
 import tkinter as tk
 from tkinter import messagebox, scrolledtext, ttk
 
-from engine import LOGS, ROOT, ports
-from board_fsm_protocol import MODE_NAMES as MODE, VERIFY_STEPS
+from engine import LOGS, ports
+from board_fsm_protocol import MODE_NAMES as MODE, VERIFY_STEPS, control_allowed, FAULT_NAMES
 from board_fsm_report import LEGEND, led_text
 
 PROFILE = "BoardFsm"
-FAULT = {"NONE": "无", "LOCAL_CHECK_FAILED": "板端自检失败",
-         "SELF_CHECK_TIMEOUT": "自检确认超时", "MODE_TIMEOUT": "模式切换确认超时"}
+FAULT = dict(FAULT_NAMES, NONE="无")
 VERDICT = {"RUNNING": "正在验证", "PASS": "通过", "FAIL": "未通过"}
 
 
@@ -23,15 +22,17 @@ class BoardFsmPanel:
         self.window.title("PICO · 状态机单板验证")
         self.window.geometry("1100x860")
         self.window.minsize(920, 700)
-        self.window.transient(parent)
+        # GNOME disables maximize for transient dialogs. Keep the local grab below.
+        self.window.resizable(True, True)
         self.window.protocol("WM_DELETE_WINDOW", self.close)
         self.window.grab_set()
 
-        body = ttk.Frame(self.window, padding=16)
+        import lab_style as lab
+        lab.header(self.window, "状态机单板验证", "模拟反馈  /  CAN 关闭")
+        body = ttk.Frame(self.window, padding=(14, 8))
         body.pack(fill="both", expand=True)
-        ttk.Label(body, text="状态机单板验证", style="Title.TLabel").pack(anchor="w")
-        ttk.Label(body, text="只接 NUCLEO-G474RE 和 ST-LINK USB。电机反馈为模拟值，固件关闭 CAN。",
-                  style="Muted.TLabel").pack(anchor="w", pady=(4, 10))
+        ttk.Label(body, text="NUCLEO-G474RE · CAN 关闭，电机反馈为模拟值。可选接收机 CH5 PWM 接 PA0，共地。",
+                  style="Info.Lab.TLabel").pack(fill="x", pady=(0, 5))
         row = ttk.Frame(body)
         row.pack(fill="x", pady=4)
         self.build = ttk.Button(row, text="编译固件", command=lambda: self.start("build"))
@@ -49,33 +50,45 @@ class BoardFsmPanel:
         self.refresh_ports(selected_port)
 
         row = ttk.Frame(body)
-        row.pack(fill="x", pady=10)
+        row.pack(fill="x", pady=6)
         self.buttons = {}
         for key, label in (("ZERO", "请求零力矩"), ("DAMP", "请求阻尼"),
                            ("DEBUG", "进入调试预留"), ("RESET", "重新自检"), ("VERIFY", "一键验证")):
             button = ttk.Button(row, text=label, command=lambda k=key: self.send(k), state="disabled")
             button.pack(side="left", padx=(0, 6))
             self.buttons[key] = button
-        ttk.Button(row, text="状态图与灯光", command=self.show_diagram).pack(side="left", padx=(8, 0))
+        ttk.Button(row, text="状态图与声光", command=self.show_diagram).pack(side="left", padx=(8, 0))
+        rc_row = ttk.Frame(body, style="Sheet.TFrame", padding=(9,5))
+        rc_row.pack(fill="x", pady=2)
+        self.buttons["RCON"] = ttk.Button(rc_row, text="启用 CH5 遥控", state="disabled",
+                                           command=lambda: self.send("RCON"))
+        self.buttons["RCON"].pack(side="left", padx=(0, 10))
+        from ch5_wiring import show_wiring
+        self.wiring_button = ttk.Button(rc_row, text="CH5 接线图", command=lambda: show_wiring(self.window))
+        self.wiring_button.pack(side="right")
+        self.remote = tk.StringVar(value="先回零力矩，再启用遥控并拨到 0 档。")
+        ttk.Label(rc_row, textvariable=self.remote).pack(side="left")
+        ttk.Label(body, text="0 档 零力矩    1 档 阻尼    2 档 调试预留    |    连续 3 帧确认，接管后失联 100 ms 锁定。断开串口不会退出遥控。",
+                  style="Muted.TLabel").pack(anchor="w", pady=3)
         self.mode = tk.StringVar(value="状态：未连接")
         self.detail = tk.StringVar(value="选定 ST-LINK 虚拟串口后连接，开发板会周期上报状态。")
         self.result = tk.StringVar(value="一键验证：尚未运行")
         self.phase = tk.StringVar(value="可以先编译并烧录，或直接连接已烧录的开发板。")
         self.log_path = tk.StringVar()
-        self.mode_label = ttk.Label(body, textvariable=self.mode, font=("", 15, "bold"))
-        self.mode_label.pack(anchor="w", pady=3)
-        ttk.Label(body, textvariable=self.detail, wraplength=1000).pack(anchor="w", pady=3)
-        self.result_label = ttk.Label(body, textvariable=self.result, font=("", 12, "bold"))
-        self.result_label.pack(anchor="w", pady=3)
-        ttk.Label(body, textvariable=self.phase, wraplength=1000).pack(anchor="w", pady=3)
-        ttk.Label(body, textvariable=self.log_path, wraplength=1000,
+        self.mode_label = ttk.Label(body, textvariable=self.mode, font=(lab.FONT, -19, "bold"))
+        self.mode_label.pack(anchor="w", pady=1)
+        ttk.Label(body, textvariable=self.detail, wraplength=860).pack(anchor="w", pady=1)
+        self.result_label = ttk.Label(body, textvariable=self.result, font=(lab.FONT, -16, "bold"))
+        self.result_label.pack(anchor="w", pady=1)
+        ttk.Label(body, textvariable=self.phase, wraplength=860).pack(anchor="w", pady=1)
+        ttk.Label(body, textvariable=self.log_path, wraplength=860,
                   style="Muted.TLabel").pack(anchor="w", pady=3)
 
         panes = ttk.Panedwindow(body, orient="vertical")
         panes.pack(fill="both", expand=True, pady=(6, 0))
         progress = ttk.LabelFrame(panes, text="逐项验收 · 看到“步骤通过”才表示该项已满足", padding=6)
-        panes.add(progress, weight=1)
-        self.steps = ttk.Treeview(progress, columns=("name", "expected", "status"), show="headings", height=8)
+        panes.add(progress, weight=3)
+        self.steps = ttk.Treeview(progress, columns=("name", "expected", "status"), show="headings", height=4)
         for key, title, width in (("name", "验证项目", 180), ("expected", "应该看到的现象", 540),
                                   ("status", "验收结果", 110)):
             self.steps.heading(key, text=title)
@@ -97,47 +110,18 @@ class BoardFsmPanel:
         self.legend_output = self.make_log_tab("标志说明（点这里看含义）")
         self.append(LEGEND, self.legend_output)
         self.append("[阅读提示] 左侧中文日志解释每条消息；中间保留原始报文；右侧说明所有标志和字段。\n")
+        lab.finish(body,lead=(self.connect,),logs=(self.output,self.raw_output,self.legend_output))
         self.poll()
 
     def show_diagram(self):
-        dialog = tk.Toplevel(self.window)
-        dialog.title("PICO · 状态转移与 LD2 灯光")
-        dialog.transient(self.window)
-        try:
-            image = tk.PhotoImage(master=dialog, file=str(ROOT / "ui" / "data" / "board-fsm-led.png"))
-        except tk.TclError as exc:
-            dialog.destroy()
-            messagebox.showerror("无法打开状态图", str(exc), parent=self.window)
-            return
-        dialog.geometry(f"{min(image.width() + 18, dialog.winfo_screenwidth() - 60)}x"
-                        f"{min(image.height() + 18, dialog.winfo_screenheight() - 110)}")
-        canvas = tk.Canvas(dialog, highlightthickness=0, background="#f7f9fc",
-                           scrollregion=(0, 0, image.width(), image.height()))
-        canvas.diagram_image = image
-        canvas.create_image(0, 0, image=image, anchor="nw")
-        for axis, row, col in (("y", 0, 1), ("x", 1, 0)):
-            scroll = ttk.Scrollbar(dialog, orient="vertical" if axis == "y" else "horizontal",
-                                   command=getattr(canvas, axis + "view"))
-            canvas.configure(**{axis + "scrollcommand": scroll.set})
-            scroll.grid(row=row, column=col, sticky="ns" if axis == "y" else "ew")
-        canvas.grid(row=0, column=0, sticky="nsew")
-        dialog.rowconfigure(0, weight=1)
-        dialog.columnconfigure(0, weight=1)
-
-        def close_diagram():
-            dialog.destroy()
-            self.window.grab_set()
-
-        dialog.protocol("WM_DELETE_WINDOW", close_diagram)
-        dialog.bind("<Escape>", lambda _event: close_diagram())
-        dialog.wait_visibility()
-        dialog.grab_set()
+        from signal_guide import show_guide
+        return show_guide(self.window)
 
     def make_log_tab(self, title):
         frame = ttk.Frame(self.tabs)
         self.tabs.add(frame, text=title)
         font = "Microsoft YaHei UI" if os.name == "nt" else "Noto Sans CJK SC"
-        widget = scrolledtext.ScrolledText(frame, wrap="word", state="disabled", height=10, font=(font, 11))
+        widget = scrolledtext.ScrolledText(frame, wrap="word", state="disabled", height=3, font=(font, 11))
         widget.pack(fill="both", expand=True)
         for tag, color in (("pass", "#08745c"), ("fail", "#be3030"),
                            ("expected", "#985900"), ("send", "#155cb0")):
@@ -213,9 +197,18 @@ class BoardFsmPanel:
         state = telemetry.get("fsm") if snapshot["kind"] == "fsm" else None
         busy = telemetry.get("busy", False) if connected else False
         self.phase.set(snapshot["phase"])
-        ready = connected and state and not busy and state["pending"] == "0"
+        owner = state.get("rc") if connected and state else None
+        label = {"OFF": "手动控制 · 零力矩状态下可启用遥控", "WAIT": "等待接管 · 请拨到 0 档",
+                 "ACTIVE": "遥控已接管", "LOST": "遥控失联 · 请重新自检"}.get(owner,
+                 "当前固件未报告 CH5，请更新 BoardFsm" if connected and state else "等待连接")
+        if owner in ("WAIT", "ACTIVE"):
+            gear = state.get("ch5", "-1")
+            label += "    " + (gear + " 档" if gear in ("0", "1", "2") else "未稳定")
+            label += f"    脉宽 {state.get('width_us', '—')} µs    周期 {state.get('period_us', '—')} µs"
+        self.remote.set(label)
+        self.buttons["ZERO"].configure(text="退出遥控并回零" if owner in ("WAIT", "ACTIVE") else "请求零力矩")
         for key, button in self.buttons.items():
-            allowed = ready and (key not in ("ZERO", "DAMP", "DEBUG") or state["state"] != "FAULT_LOCKED")
+            allowed = connected and not busy and control_allowed(state, key)
             button.configure(state="normal" if allowed else "disabled")
         for button in (self.build, self.flash, self.connect, self.refresh):
             button.configure(state="disabled" if active else "normal")
@@ -227,7 +220,7 @@ class BoardFsmPanel:
             expected_fault = (telemetry.get("validation") == "RUNNING" and telemetry.get("fsm_step") in (6, 7, 8)
                               and state["fault"] == "MODE_TIMEOUT" and state["target"] == "DAMPING"
                               and state["ack1"] == "1" and state["ack2"] == "0")
-            self.detail.set("模拟反馈 · 电机1 {} / 电机2 {} · {}{} · LD2：{}"
+            self.detail.set("模拟反馈 · 电机1 {} / 电机2 {} · {}{} · 声光预期 {}"
                             .format("已确认" if state["ack1"] == "1" else "未确认",
                                     "已确认" if state["ack2"] == "1" else "未确认",
                                     "预期保护测试 · " if expected_fault else "故障：",

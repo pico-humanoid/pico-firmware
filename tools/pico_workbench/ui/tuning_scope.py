@@ -35,9 +35,9 @@ class TuningScope(ttk.Frame):
         self.pause=ttk.Button(bar,text='冻结显示',command=self.freeze);self.pause.pack(side='left')
         ttk.Button(bar,text='导出波形 CSV',command=self.export).pack(side='left',padx=8)
         self.error=tk.BooleanVar(value=False);ttk.Checkbutton(bar,text='角度面板显示跟踪误差',variable=self.error,command=self.request_draw).pack(side='left')
-        ttk.Label(bar,text='最近20秒 · 冻结显示不影响心跳或电机控制').pack(side='right')
-        self.canvas=tk.Canvas(self,bg='#101d30',highlightthickness=0,height=380);self.canvas.pack(fill='both',expand=True)
-        self.canvas.bind('<Configure>',lambda _:self.request_draw());self.canvas.bind('<Map>',lambda _:self.request_draw());self.bind('<Destroy>',self.on_destroy);self.latest=ttk.Label(self,text='等待真实采样；无反馈时不生成波形。',wraplength=980);self.latest.pack(fill='x',pady=5)
+        ttk.Label(self,text='最近20秒 · 冻结显示不影响心跳或电机控制').pack(side='bottom',anchor='w')
+        self.canvas=tk.Canvas(self,bg='#101d30',highlightthickness=0,height=160);self.canvas.pack(fill='both',expand=True)
+        self.canvas.bind('<Configure>',lambda _:self.request_draw());self.canvas.bind('<Map>',lambda _:self.request_draw());self.bind('<Destroy>',self.on_destroy);self.latest=ttk.Label(self,text='等待真实采样；无反馈时不生成波形。',wraplength=980);self.latest.pack(side='bottom',before=self.canvas,fill='x',pady=1)
     def feed(self,line):
         changed=self.data.feed(line)
         if changed or line.startswith(('# PICO_MOTOR_TUNING=1;','# TUNE_ORIGIN,')):self.request_draw()
@@ -62,9 +62,14 @@ class TuningScope(ttk.Frame):
         if path:self.data.export(path)
     def draw(self):
         if self.paused:return
-        c=self.canvas;c.delete('all');w=max(c.winfo_width(),500);h=max(c.winfo_height(),300)
+        c=self.canvas;c.delete('all');w=max(c.winfo_width(),1);h=max(c.winfo_height(),1)
         rows=list(self.data.rows)
         if not rows:c.create_text(w/2,h/2,text='等待真实采样',fill='#90a8c4');return
+        r=rows[-1]
+        self.latest.configure(text=f"{r['mode']} · 提交 #{r['accepted_seq']} / 回读 #{r['applied_seq']} · 实际 {r['actual_angle_deg']:.3f}° · Iq {r['iq_A']:.3f}A · 速度 {r['velocity_rad_s']:.3f}rad/s")
+        if h < 125 or w < 360:
+            c.create_text(w/2,h/2,text='点击「展开波形」或拖动分隔条',fill='#c4d6ec')
+            return
         end=rows[-1]['board_t_ms'];start=max(rows[0]['board_t_ms'],end-20000);rows=[r for r in rows if r['board_t_ms']>=start]
         mode=rows[-1]['mode']
         angle=[('error_deg','误差','#fb7185')] if self.error.get() else [('requested_angle_deg','提交角度','#94a3b8'),('applied_angle_deg','回读目标','#fbbf24'),('actual_angle_deg','实际角度','#38bdf8')]
@@ -76,16 +81,17 @@ class TuningScope(ttk.Frame):
         else:
             second=[('speed_limit_rad_s','正限速','#fbbf24'),('negative_speed_limit_rad_s','负限速','#a78bfa'),('velocity_rad_s','实际速度','#34d399')];unit='速度 / rad/s'
         for panel,(series,title) in enumerate([(angle,'角度 / °'),(second,unit)]):
-            left,right,top,bottom=65,w-20,30+panel*h/2,(panel+1)*h/2-28
+            left,right,top,bottom=65,w-20,24+panel*h/2,(panel+1)*h/2-20
             vals=[r[key] for r in rows for key,_,_ in series if r[key] is not None];lo=min(vals+[0]);hi=max(vals+[0]);pad=max((hi-lo)*.15,.03 if panel else .3);lo-=pad;hi+=pad
             c.create_text(left,top-15,text=title,fill='#c4d6ec',anchor='w')
-            for i in range(5):
-                y=top+(bottom-top)*i/4;v=hi-(hi-lo)*i/4
+            intervals=4 if h >= 270 else 2 if h>=190 else 1
+            for i in range(intervals+1):
+                y=top+(bottom-top)*i/intervals;v=hi-(hi-lo)*i/intervals
                 c.create_line(left,y,right,y,fill='#27384f');c.create_text(left-7,y,text=f'{v:.2f}',fill='#90a8c4',anchor='e')
             for si,(key,label,color) in enumerate(series):
-                c.create_text(right-si*145,top-15,text=label,fill=color,anchor='e');points=[]
+                c.create_text(right-si*min(145,(right-left-85)/max(1,len(series)-1)),top-15,text=label,fill=color,anchor='e');points=[]
                 for r in rows:
                     if r[key] is not None:points.extend((left+(right-left)*(r['board_t_ms']-start)/max(1,end-start),bottom-(bottom-top)*(r[key]-lo)/(hi-lo)))
                 if len(points)>=4:c.create_line(*points,fill=color,width=2)
             c.create_text(left,bottom+13,text=f'{start/1000:.1f}s',fill='#90a8c4',anchor='w');c.create_text(right,bottom+13,text=f'{end/1000:.1f}s',fill='#90a8c4',anchor='e')
-        r=rows[-1];self.latest.configure(text=f"{mode} · 提交 #{r['accepted_seq']} / 回读 #{r['applied_seq']} · 实际 {r['actual_angle_deg']:.3f}° · Iq {r['iq_A']:.3f}A · 速度 {r['velocity_rad_s']:.3f}rad/s")
+

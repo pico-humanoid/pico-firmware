@@ -43,8 +43,19 @@ void BoardFsm_Step(BoardFsm *fsm, uint32_t now, uint8_t confirmed)
     fsm->acks |= confirmed & BOARD_FSM_ALL_ACKS;
     if (fsm->acks == BOARD_FSM_ALL_ACKS) {
         fsm->state = fsm->target;
+        fsm->entered_ms = now;
         fsm->pending = false;
     }
+}
+
+bool BoardFsm_LedOn(const BoardFsm *fsm, uint32_t now)
+{
+    if (fsm->pending || fsm->state < BOARD_FSM_ZERO_TORQUE ||
+        fsm->state > BOARD_FSM_DEBUG_RESERVED) return false;
+    const unsigned flashes = (unsigned)fsm->state;
+    const uint32_t end = 400U * (flashes - 1U) + 200U;
+    const uint32_t phase = (now - fsm->entered_ms) % (end + 1000U);
+    return phase < end && phase % 400U < 200U;
 }
 
 const char *BoardFsm_ModeName(BoardFsmMode mode)
@@ -65,6 +76,7 @@ const char *BoardFsm_FaultName(BoardFsmFault fault)
         case BOARD_FSM_NO_FAULT: return "NONE";
         case BOARD_FSM_LOCAL_CHECK_FAILED: return "LOCAL_CHECK_FAILED";
         case BOARD_FSM_SELF_CHECK_TIMEOUT: return "SELF_CHECK_TIMEOUT";
+        case BOARD_FSM_RC_LOST: return "RC_LOST";
         case BOARD_FSM_MODE_TIMEOUT: return "MODE_TIMEOUT";
     }
     return "UNKNOWN";

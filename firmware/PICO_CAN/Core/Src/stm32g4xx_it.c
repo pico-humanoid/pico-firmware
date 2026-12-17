@@ -225,7 +225,10 @@ void FDCAN3_IT0_IRQHandler(void)
 }
 
 /* USER CODE BEGIN 1 */
-#if defined(PICO_BOARD_FSM)
+#if defined(PICO_MOTOR_FSM7)
+#include "mf7_app.h"
+void LPUART1_IRQHandler(void) { Mf7App_UartIrq(); }
+#elif defined(PICO_BOARD_FSM)
 #include "board_fsm_app.h"
 void LPUART1_IRQHandler(void)
 {

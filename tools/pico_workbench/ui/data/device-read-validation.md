@@ -94,7 +94,7 @@ BMS DOCX: d49b1f708cb55812b13b781d0abd77f44c5afa96d0bd45376287c947b4983034
 从仓库根目录：
 
 ```bash
-cd /home/zjy/PICO/pico-firmware
+cd ~/PICO/pico-firmware
 
 # 主机测试：不访问真实设备
 ./firmware/PICO_CAN/scripts/test-host.sh
@@ -117,9 +117,9 @@ cd /home/zjy/PICO/pico-firmware
 每个输出目录中均有 `PICO_CAN.elf`、`PICO_CAN.hex`、`PICO_CAN.bin`：
 
 ```text
-/home/zjy/PICO/pico-firmware/firmware/PICO_CAN/build/Linux-BMS-Read-500K/
-/home/zjy/PICO/pico-firmware/firmware/PICO_CAN/build/Linux-Power-Read-1M/
-/home/zjy/PICO/pico-firmware/firmware/PICO_CAN/build/Linux-Power-Read-500K/
+~/PICO/pico-firmware/firmware/PICO_CAN/build/Linux-BMS-Read-500K/
+~/PICO/pico-firmware/firmware/PICO_CAN/build/Linux-Power-Read-1M/
+~/PICO/pico-firmware/firmware/PICO_CAN/build/Linux-Power-Read-500K/
 ```
 
 设备读取模式由 `PICO_APP=BMS/Power` 选择，固定使用正常 CAN 模式。`PICO_EXTERNAL_CAN` 仅用于原 `Bringup`，不能用它将设备读取镜像切成回环。
@@ -127,7 +127,7 @@ cd /home/zjy/PICO/pico-firmware
 ### 配置实物差异
 
 ```bash
-cd /home/zjy/PICO/pico-firmware/firmware/PICO_CAN
+cd ~/PICO/pico-firmware/firmware/PICO_CAN
 
 # 示例：实际电源板 ID 是 AB；尚未确认状态字节序
 cmake --preset Linux-Power-Read-1M -DPICO_POWER_ID=0xAB -DPICO_POWER_STATUS_ENDIAN=RAW
@@ -159,7 +159,7 @@ cmake --build --preset Linux-BMS-Read-500K --parallel 4
 接好 ST-LINK 后，从工程目录执行。以下命令会真实改写目标 Flash；本次 16:46 验收由用户预先完成烧录，采集期间未再次执行烧录。
 
 ```bash
-cd /home/zjy/PICO/pico-firmware/firmware/PICO_CAN
+cd ~/PICO/pico-firmware/firmware/PICO_CAN
 
 # BMS 500K
 openocd -f interface/stlink.cfg -c "transport select hla_swd" \
@@ -179,7 +179,7 @@ openocd -f interface/stlink.cfg -c "transport select hla_swd" \
 ### 4.3 采集
 
 ```bash
-cd /home/zjy/PICO/pico-firmware/firmware/PICO_CAN
+cd ~/PICO/pico-firmware/firmware/PICO_CAN
 python3 -m serial.tools.list_ports -v
 
 # /dev/ttyACM0 仅为示例，必须选择 ST-LINK VCP，不是 USB-CAN-A 的串口
@@ -217,7 +217,7 @@ t_ms,event,channel,format,kind,id,dlc,data
 - 电源板 bit0～11 依次为版本 / 状态03 / 状态04 / Can_baud / Com_baud / remoteCtrl / fanspeedCtrl / POWER_ID / soundEffect / currocpt / sdT / arTime，全部新鲜为 `0x0FFF`。原 `0x0F` 只覆盖四项，不再表示本版全部成功。
 - `valid` 只说明协议可接受且新鲜，**不保证 RAW 字段已解析、不保证物理数值正确**。
 - 调试器可读取 `g_device_reader`：各类原始/解析值、`last_ok_ms[]` 和错误计数。
-- LD2 只在所有查询类别新鲜且未 bus-off 时点亮，不能单独作为硬件验收结论。
+- 底板 PB1 绿灯 只在所有查询类别新鲜且未 bus-off 时点亮，不能单独作为硬件验收结论。
 
 时序默认启动后 1 秒开始查询，回复超时 500 ms、查询/重试间隔 200 ms，每类最多 3 次尝试后转下一类并持续循环。控制器自动重发关闭，重试由调度器管理；`tx_rejected` 与回复超时分开统计。协议没有事务序号，跨重试的迟到回复无法完全区分，已在调度器注释说明。
 
@@ -310,11 +310,11 @@ bus-off 后禁止新提交，不自动恢复，先排除位速率/接线/终端�
 
 本镜像是**一条FDCAN1总线接BMS和电源板两个设备**，不是FDCAN1/FDCAN2双总线。沿用PA12=TX、PA11=RX，经外部CAN收发器连接总线；BMS与电源板都必须已工作于500K。镜像不会自动修改设备速率、写参数、控制MOS或支路。此前第8节的硬件失败结论保持不变。
 
-- 新增`/home/zjy/PICO/pico-firmware/firmware/PICO_CAN/App/dual_device_reader.c`与`.h`，维护两套独立DeviceReader状态，按设备交替调度，总共最多一个待回复查询。两设备的查询索引分别推进，BMS5类、电源板12类，不要求轮数相同。
+- 新增`~/PICO/pico-firmware/firmware/PICO_CAN/App/dual_device_reader.c`与`.h`，维护两套独立DeviceReader状态，按设备交替调度，总共最多一个待回复查询。两设备的查询索引分别推进，BMS5类、电源板12类，不要求轮数相同。
 - BMS：STD RTR、DLC0、CRC大端，只读0x100/101/102/103/105；电源板：EXT DATA、POWER_ID=0xAA、状态大端，只读版本、状态及九项参数。`PowerBaud`模块未链接进Dual镜像。
 - 共享发送间隔至少200ms；单次回复超时700ms，每项查询只有一次尝试，超时后记录失败并轮询下一设备，不在同一查询内重试。设备后续轮询仍会再次读取该项，不是首次异常就停止整个固件。
 - 两套数据各自维护seen/valid、回复、CRC/解析无效、超时、失败及轮询周期计数；cycles表示索引推进完整轮数，不等于成功轮数。数据超过10秒未更新则失效；一个设备持续超时可能延长另一设备的整轮时间，因此不能为了点亮LED而保留过期样本。
-- 总线bus-off锁存后停发但继续老化两套数据，不自动恢复；串口日志输出失败后停发，避免静默继续测试。LD2只有两设备所有字段都新鲜且无总线/串口故障时才亮，不代表硬件验收PASS。
+- 总线bus-off锁存后停发但继续老化两套数据，不自动恢复；串口日志输出失败后停发，避免静默继续测试。底板 PB1 绿灯只有两设备所有字段都新鲜且无总线/串口故障时才亮，不代表硬件验收PASS。
 - 保留原始TX_SUBMIT/TX_DONE/RX日志及解析行，每5秒输出共享`# HEALTH,device=DUAL`和分别标记BMS/POWER的`# DEVICE_HEALTH`。健康状态下期望BMS `seen=valid=0x01F`，电源板 `seen=valid=0xFFF`；总线TEC/REC、收发丢失和超时计数仍须独立检查。
 
 ### 9.2 构建与产物
@@ -322,7 +322,7 @@ bus-off 后禁止新提交，不自动恢复，先排除位速率/接线/终端�
 从任意目录执行：
 
 ```bash
-bash /home/zjy/PICO/pico-firmware/firmware/PICO_CAN/scripts/build.sh Dual-Read-500K
+bash ~/PICO/pico-firmware/firmware/PICO_CAN/scripts/build.sh Dual-Read-500K
 ```
 
 对应CMake预设`Linux-Dual-Read-500K`，应用`PICO_APP=Dual`。CMake拒绝Dual使用1M，避免两设备在一条总线使用错误速率。`build.sh Devices`与`All`均包含此镜像，All共六种普通模式，改速测试镜像仍需单独显式选择。
@@ -330,9 +330,9 @@ bash /home/zjy/PICO/pico-firmware/firmware/PICO_CAN/scripts/build.sh Dual-Read-5
 产物：
 
 ```text
-/home/zjy/PICO/pico-firmware/firmware/PICO_CAN/build/Linux-Dual-Read-500K/PICO_CAN.elf
-/home/zjy/PICO/pico-firmware/firmware/PICO_CAN/build/Linux-Dual-Read-500K/PICO_CAN.hex
-/home/zjy/PICO/pico-firmware/firmware/PICO_CAN/build/Linux-Dual-Read-500K/PICO_CAN.bin
+~/PICO/pico-firmware/firmware/PICO_CAN/build/Linux-Dual-Read-500K/PICO_CAN.elf
+~/PICO/pico-firmware/firmware/PICO_CAN/build/Linux-Dual-Read-500K/PICO_CAN.hex
+~/PICO/pico-firmware/firmware/PICO_CAN/build/Linux-Dual-Read-500K/PICO_CAN.bin
 ```
 
 本次Debug构建Flash占用33,424字节，链接器报告RAM占用6,632字节（含链接脚本预留）；BIN大小33,424字节。HEX重新转换出的BIN与生成的BIN逐字节一致，镜像不含PowerBaudTest符号。
@@ -342,6 +342,6 @@ bash /home/zjy/PICO/pico-firmware/firmware/PICO_CAN/scripts/build.sh Dual-Read-5
 - 普通主机CTest **13/13通过**，AddressSanitizer/UBSan构建 **13/13通过**（`ASAN_OPTIONS=detect_leaks=0`）。新增双设备调度与应用层测试，并补充标准/扩展过滤器同时配置的模拟HAL检查。
 - 覆盖正常双设备65秒模拟、任一设备持续无回复时另一设备继续查询、单设备错误不完成另一设备请求、无效CRC、发送拒绝、超时、数据失效、tick回绕、bus-off/串口故障停发、初始化失败。该模拟65秒不是硬件65秒测试。
 - Loopback、External、BMS500K、Power1M、Power500K、Dual500K六种普通镜像，以及两个显式PowerBaud方向的交叉编译均通过；编译选项保留`-Wall -Wextra -Werror`。
-- 构建、测试输出及产物SHA256记录在`/home/zjy/PICO/pico-firmware/logs/host/20261103-dual-500k-validation.json`及其中引用的日志。
+- 构建、测试输出及产物SHA256记录在`~/PICO/pico-firmware/logs/host/20261103-dual-500k-validation.json`及其中引用的日志。
 - **本轮没有烧录、复位、打开串口或发送硬件CAN指令。** 软件构建完成，G474双设备500K硬件验收待进行；旧收发器故障不能通过软件编译消除。上板后应分别检查两设备完整查询集及各自超过60秒的有效回复窗口、CRC/查询错误、TX_DONE、TEC/REC和丢帧计数，不沿用只适用于电源板的分析器自动判定双设备PASS。
 

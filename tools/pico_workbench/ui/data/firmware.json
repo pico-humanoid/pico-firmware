@@ -87,8 +87,8 @@
       "url": "https://github.com/pico-humanoid/pico-electronics/blob/main/docs/设计与验证记录.md"
     }
   ],
-  "local_updated": "2026-11-14",
-  "local_change": "交互跟踪实验新增可设运行时长、双机独立滑块和并排波形、准备屏障、成对目标校验及联动停机。每台遥测最多10Hz输出，保留MCU内部逐帧保护；协议5。",
+  "local_updated": "2026-12-14",
+  "local_change": "新增 zjy ab493aa 的 RcBench、Robot14-FSM7 / FSM14 和整机调参。底板 PB1 绿灯、PB2 红灯、PB0 有源蜂鸣器。保留原 MF7 独立版本。交互跟踪实验新增可设运行时长、双机独立滑块和并排波形、准备屏障、成对目标校验及联动停机。每台遥测最多10Hz输出，保留MCU内部逐帧保护；协议5。",
   "local_validation": "2026-11-09：本机日志 ui_device_20261109_141408_f52cbb.csv；仅 Dual 镜像本次 CAN3/500K 读取窗口已验收，单设备镜像仍需分别验证。",
   "motor_local_updated": "2026-11-14",
   "motor_route_updated": "2026-11-09: FDCAN3 / PA15 TX / PA8 RX / AF11 / CN5-CN6",

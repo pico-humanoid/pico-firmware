@@ -35,7 +35,10 @@ typedef struct {
 #define __disable_irq() ((void)0)
 #define __set_PRIMASK(mask) ((void)(mask))
 #define GPIOA 1U
-#define GPIO_PIN_5 32U
+#define GPIOB 2U
+#define GPIO_PIN_0 1U
+#define GPIO_PIN_1 2U
+#define GPIO_PIN_2 4U
 #define GPIO_PIN_SET 1U
 #define GPIO_PIN_RESET 0U
 void HAL_GPIO_WritePin(unsigned port, unsigned pin, unsigned value);

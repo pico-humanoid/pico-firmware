@@ -154,7 +154,7 @@ void HAL_FDCAN_MspInit(FDCAN_HandleTypeDef* fdcanHandle)
 
   /* USER CODE END FDCAN1_MspInit 1 */
   }
-#if defined(PICO_CAN_MULTI_TEST) || defined(PICO_CAN_PERIODIC_TX)
+#if defined(PICO_CAN_MULTI_TEST) || defined(PICO_CAN_PERIODIC_TX) || defined(PICO_MOTOR_FSM7)
   else if(fdcanHandle->Instance==FDCAN2)
   {
     PeriphClkInit.PeriphClockSelection = RCC_PERIPHCLK_FDCAN;
@@ -238,7 +238,7 @@ void HAL_FDCAN_MspDeInit(FDCAN_HandleTypeDef* fdcanHandle)
 
   /* USER CODE END FDCAN1_MspDeInit 1 */
   }
-#if defined(PICO_CAN_MULTI_TEST) || defined(PICO_CAN_PERIODIC_TX)
+#if defined(PICO_CAN_MULTI_TEST) || defined(PICO_CAN_PERIODIC_TX) || defined(PICO_MOTOR_FSM7)
   else if(fdcanHandle->Instance==FDCAN2)
   {
     if (fdcan_clock_users > 0U && --fdcan_clock_users == 0U) __HAL_RCC_FDCAN_CLK_DISABLE();
