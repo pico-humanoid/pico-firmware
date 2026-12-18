@@ -34,6 +34,27 @@
         "PICO_APP": "Robot14",
         "PICO_ROBOT_MEMBER_MASK": "0x3FFF"
       }
+    },
+    {
+      "name": "RcBench-Release",
+      "inherits": "RcBench",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release"
+      }
+    },
+    {
+      "name": "Robot14-FSM7-Release",
+      "inherits": "Robot14-FSM7",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release"
+      }
+    },
+    {
+      "name": "Robot14-FSM14-Release",
+      "inherits": "Robot14-FSM14",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release"
+      }
     }
   ],
   "buildPresets": [
@@ -48,6 +69,18 @@
     {
       "name": "Robot14-FSM14",
       "configurePreset": "Robot14-FSM14"
+    },
+    {
+      "name": "RcBench-Release",
+      "configurePreset": "RcBench-Release"
+    },
+    {
+      "name": "Robot14-FSM7-Release",
+      "configurePreset": "Robot14-FSM7-Release"
+    },
+    {
+      "name": "Robot14-FSM14-Release",
+      "configurePreset": "Robot14-FSM14-Release"
     }
   ]
 }

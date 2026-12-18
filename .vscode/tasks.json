@@ -38,6 +38,18 @@
       ]
     },
     {
+      "label": "Build all (Release)",
+      "type": "process",
+      "command": "bash",
+      "args": [
+        "${workspaceFolder}/firmware/PICO_CAN/scripts/build.sh",
+        "--release"
+      ],
+      "problemMatcher": [
+        "$gcc"
+      ]
+    },
+    {
       "label": "Robot14: Host regression (no hardware)",
       "type": "process",
       "command": "bash",

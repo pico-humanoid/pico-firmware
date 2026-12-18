@@ -18,12 +18,21 @@ from pathlib import Path
 
 HELLO, ENABLE, SET, PING, STOP, DISABLE, SELECT, MODE, KEEP_DAMPING = range(1, 10)
 INFO, ACK, STATE, NODE, FSM = 0x81, 0x82, 0x90, 0x91, 0x92
-SIGNATURE = 0x14A20C02
+SIGNATURE = 0x14A20C03
 HEADER = struct.Struct('<2sBBHII')
 INFO_DATA = struct.Struct('<I12sIIHH')
 NODE_DATA = struct.Struct('<8Biiih5hHHIIH')
 STATE_DATA = struct.Struct('<IBH7I15I')
 FSM_DATA = struct.Struct('<4B2HB')
+DIAGNOSTIC = 0x8F
+ACK_RETIRED = 2  # Board has already replaced debug outputs with damping.
+DIAGNOSTIC_DATA = struct.Struct('<4BHHh')
+# motor_network.h: MOTOR_STOP_* and robot_link.c: SET_REASON_* are distinct.
+STOP_REASONS = ('UNKNOWN', 'FEEDBACK_AGE', 'COMMAND_AGE', 'EFFORT', 'HANDSHAKE',
+                'MOTOR_FAULT', 'SET_REJECT', 'TRANSPORT', 'REQUEST', 'CAN_FATAL',
+                'NEW_SESSION', 'HOST_LEASE', 'FSM_TIMEOUT', 'RC_SIGNAL')
+SET_REASONS = ('OK', 'SIZE', 'MASK', 'LATCHED', 'COMMAND', 'PHASE', 'HANDSHAKE',
+               'NOT_SEEN', 'AGE', 'EFFORT', 'APPLY')
 STANDBY, DAMPING, DEBUG = 1, 2, 3
 FSM_NAMES = ('SELF_CHECK', 'ZERO_TORQUE', 'DAMPING', 'DEBUG_RESERVED', 'FAULT_LOCKED')
 MODE_LABELS = {STANDBY: '零力矩待机', DAMPING: '整组阻尼', DEBUG: '逐台调试'}
@@ -136,12 +145,28 @@ def mode_allowed(fsm, mode, requested):
         return False
     if mode == STANDBY:
         return requested != STANDBY  # Explicit disarm also works in boot standby.
-    return not requested and not fsm['pending'] and fsm['state'] != FSM_NAMES[mode]
+    return (not fsm.get('rc_owns_modes') and not requested and
+            not fsm['pending'] and fsm['state'] != FSM_NAMES[mode])
 
 
 def manual_allowed(fsm, requested):
     return not requested and (fsm is None or (not fsm['pending'] and
                               fsm['state'] in ('ZERO_TORQUE', 'DEBUG_RESERVED')))
+
+
+def enable_ready(node, now, fsm):
+    """Use the same admission rule for single, group and queued ENABLE."""
+    if (not fresh(node, now) or node['phase'] != 'IDLE' or node['faults'] or
+            node['fault_word'] or not math.isfinite(node['v'])):
+        return False
+    if fsm:
+        if fsm['pending'] or not (fsm['members'] & (1 << (node['id'] - 1))):
+            return False
+        if fsm['state'] == 'DEBUG_RESERVED':
+            return True
+        if fsm['state'] != 'ZERO_TORQUE' or fsm.get('rc_owns_modes'):
+            return False
+    return abs(node['v']) <= .1
 
 
 @dataclass
@@ -195,6 +220,15 @@ class Controller:
         self.damping = False
         self.outbox.clear()
 
+    def retire_debug(self):
+        # An external handover is not a fault. Do not start renewing the
+        # other source's damping, or discard a queued STOP / standby request.
+        if self.latched or self.mode_request or self.damping:
+            return
+        if self.targets or self.pending or self.stopping:
+            self.clear_controls()
+            self.events.append(('message', '板端阻尼已接管，已撤销逐台目标；本窗口不续约。'))
+
     def stop(self, reason):
         self.clear_controls()
         self.latched = True
@@ -207,8 +241,9 @@ class Controller:
         if (not self.token or self.latched or now-self.fsm_rx > FSM_FRESH or
                 now-self.health_rx > .5 or not mode_allowed(self.fsm, mode, requested)):
             raise ValueError('当前整机状态或遥测不允许此模式切换')
-        if mode != STANDBY and (self.targets or self.pending or self.stopping):
-            raise ValueError('逐台调试仍在进行，请先点击零力矩待机并等待整组失能确认')
+        takeover = mode == DAMPING and self.fsm['state'] == 'DEBUG_RESERVED'
+        if mode != STANDBY and (self.pending or self.stopping or (self.targets and not takeover)):
+            raise ValueError('请先等待逐台使能或失能确认，或请求零力矩待机')
         must_stop = self.owns or mode == STANDBY
         self.clear_controls()  # No old SET, ENABLE or KEEP may follow the new MODE.
         seq = self.send(MODE, bytes([mode]))
@@ -225,8 +260,8 @@ class Controller:
         self.check_manual(now)
         topology(motor_id)
         n = self.nodes.get(motor_id)
-        if not self.token or self.latched or not fresh(n, now) or n['phase'] != 'IDLE' or abs(n['v']) > .1:
-            raise ValueError('必须连接匹配固件，电机处于 IDLE、有新鲜静止读数且未锁存停机')
+        if not self.token or self.latched or not enable_ready(n, now, self.fsm):
+            raise ValueError('需无故障的 IDLE 成员和新鲜读数。转动中使能请先确认已进入调试模式')
         if motor_id in self.deadlines or motor_id in self.stopping:
             raise ValueError('该电机已有请求，须等待停机确认')
         duration = float(duration)
@@ -239,7 +274,7 @@ class Controller:
         """Queue one ENABLE per motor; return (queued, skipped).
 
         The firmware has no broadcast enable: every ID still passes the same
-        IDLE / fresh static reading / lease checks as enable(). Motors that do
+        mode / IDLE / fresh reading / lease checks as enable(). Motors that do
         not qualify are skipped and reported, not force-enabled.
         """
         queued, skipped = [], []
@@ -294,6 +329,20 @@ class Controller:
             self.events.append(('info', self.info))
         elif not self.token or token != self.token:
             return
+        elif kind == DIAGNOSTIC:
+            # Optional diagnostics never renew the feedback/control lease.
+            if len(data) != DIAGNOSTIC_DATA.size or data[0] not in (1, 2):
+                return
+            event, reason, mid, phase, age, cmd_age, effort = DIAGNOSTIC_DATA.unpack(data)
+            label, names = ('停机', STOP_REASONS) if event == 1 else ('SET 拒绝', SET_REASONS)
+            cause = names[reason] if reason < len(names) else str(reason)
+            state = PHASES[phase] if phase < len(PHASES) else '—'
+            text = (f'{stamp} ms · {label} {cause} · ID{mid} {state} · '
+                    f'反馈年龄 {age} ms / 指令年龄 {cmd_age} ms')
+            if event == 2:
+                text += f' · 估算力矩 {effort} mN·m'
+            self.events.append(('diagnostic', text))
+            return
         elif kind == NODE:
             n = decode_node(data, stamp, now)
             self.nodes[n['id']] = n
@@ -303,13 +352,16 @@ class Controller:
         elif kind == FSM:
             if len(data) != FSM_DATA.size:
                 raise ValueError('Robot14 FSM 长度不匹配')
-            state, destination, pending, fault, members, acks, stopped = FSM_DATA.unpack(data)
+            state, destination, pending, fault, members, acks, flags = FSM_DATA.unpack(data)
             if state >= len(FSM_NAMES) or destination >= len(FSM_NAMES):
                 raise ValueError('整机状态码无效')
             self.fsm_rx = now
+            stopped = bool(flags & 1)
             self.fsm = dict(state=FSM_NAMES[state], target=FSM_NAMES[destination], pending=bool(pending),
-                            fault=fault, members=members, acks=acks, stopped=bool(stopped))
+                            fault=fault, members=members, acks=acks, stopped=stopped, rc_owns_modes=bool(flags & 2))
             self.events.append(('fsm', self.fsm))
+            if destination == DAMPING:
+                self.retire_debug()
             req = self.mode_request
             if state == 4 and not self.latched:
                 if self.owns:
@@ -342,6 +394,9 @@ class Controller:
             if len(data) != 3:
                 raise ValueError('Robot14 ACK 长度不匹配')
             cmd, rejected, motor_id = data
+            if rejected == ACK_RETIRED and cmd in (ENABLE, SET, DISABLE):
+                self.retire_debug()
+                return
             if cmd in (MODE, KEEP_DAMPING):
                 self.last_rx = now
                 req = self.mode_request
@@ -426,6 +481,60 @@ class Action:
     args: tuple = ()
 
 
+class SessionLog(threading.Thread):
+    """Optional disk writer. Serial I/O never waits for disk space or a flush."""
+    def __init__(self, root, info, events):
+        super().__init__(name='Robot14Log', daemon=True)
+        self.folder = root / ('robot14-tuning-' + datetime.now().strftime('%Y%m%d_%H%M%S_%f'))
+        self.info, self.events = info, events
+        self.items = queue.Queue(maxsize=512)
+        self.finished = threading.Event()
+        self.overflow = False
+
+    def append(self, item):
+        if not self.finished.is_set():
+            try:
+                self.items.put_nowait(item)
+            except queue.Full:
+                self.overflow = True
+                self.finished.set()
+
+    def run(self):
+        try:
+            self.folder.mkdir(parents=True)
+            (self.folder/'session.json').write_text(json.dumps(self.info, indent=2), encoding='utf-8')
+            with ((self.folder/'nodes.csv').open('w', newline='', encoding='utf-8-sig') as output,
+                  (self.folder/'wire.bin').open('wb') as rawlog,
+                  (self.folder/'commands.jsonl').open('w', encoding='utf-8') as commands):
+                writer = csv.writer(output)
+                writer.writerow(('host_monotonic', 'board_ms', 'id', 'bus', 'model', 'phase', 'flags',
+                                 'p_rad', 'v_rad_s', 'torque_Nm', 'temp_C', 'fb_age_ms', 'p_age_ms',
+                                 'v_age_ms', 'cmd_p_mrad', 'cmd_v_mrad_s', 'cmd_t_mNm', 'cmd_kp_milli',
+                                 'cmd_kd_milli', 'fault_bits', 'fault_word', 'warning_word'))
+                self.events.put(('recording', self.folder))
+                while not self.finished.is_set() or not self.items.empty():
+                    try:
+                        now, data, wires, nodes = self.items.get(timeout=.05)
+                    except queue.Empty:
+                        continue
+                    rawlog.write(data)
+                    for wire in wires:
+                        commands.write(json.dumps({'host_monotonic': now, 'type': wire[3],
+                                                   'wire_hex': wire.hex()})+'\n')
+                    for n in nodes:
+                        writer.writerow((n['received'], n['stamp'], n['id'], n['bus'], n['model'],
+                                         n['phase'], n['flags'], n['p'], n['v'], n['t'], n['temp'],
+                                         n['fb_age'], n['p_age'], n['v_age'], *n['target'],
+                                         n['faults'], n['fault_word'], n['warning_word']))
+            if self.overflow:
+                raise OSError('写盘积压，记录已中止，文件不完整')
+        except Exception as exc:
+            self.finished.set()
+            self.events.put(('record_error', f'{exc} · {self.folder}'))
+        else:
+            self.events.put(('saved', self.folder))
+
+
 class Worker:
     """One serial owner. UI never shares mutable model objects or calls serial."""
     def __init__(self, port, log_root, serial_factory=None):
@@ -434,6 +543,7 @@ class Worker:
         self.serial_factory = serial_factory
         self.actions = queue.Queue()
         self.events = queue.Queue()
+        self.record_requests = queue.SimpleQueue()
         self.stop_event = threading.Event()
         self.close_event = threading.Event()
         self.ui_ms = time.monotonic()
@@ -448,6 +558,10 @@ class Worker:
         else:
             self.actions.put(Action(name, args))
 
+    def set_recording(self, enabled):
+        # Independent of motor commands: STOP may discard queued control actions.
+        self.record_requests.put(enabled)
+
     def alive(self):
         self.ui_ms = time.monotonic()
 
@@ -460,10 +574,8 @@ class Worker:
         confirmed = False
         closing = None
         needed_stop = False
+        recorder = None
         try:
-            folder = self.log_root / ('robot14-tuning-' + datetime.now().strftime('%Y%m%d_%H%M%S_%f'))
-            folder.mkdir(parents=True)
-            self.events.put(('folder', str(folder)))
             if self.serial_factory:
                 dev = self.serial_factory()
             else:
@@ -475,74 +587,75 @@ class Worker:
                 dev.port = self.port
                 dev.open()  # No explicit DTR/RTS pulse, reset or programmer call.
             parser = Parser()
-            with (folder/'nodes.csv').open('w', newline='', encoding='utf-8-sig') as output:
-                writer = csv.writer(output)
-                writer.writerow(('host_monotonic', 'board_ms', 'id', 'bus', 'model', 'phase', 'flags',
-                                 'p_rad', 'v_rad_s', 'torque_Nm', 'temp_C', 'fb_age_ms', 'p_age_ms',
-                                 'v_age_ms', 'cmd_p_mrad', 'cmd_v_mrad_s', 'cmd_t_mNm', 'cmd_kp_milli',
-                                 'cmd_kd_milli', 'fault_bits', 'fault_word', 'warning_word'))
-                with (folder/'wire.bin').open('wb') as rawlog, (folder/'commands.jsonl').open('w', encoding='utf-8') as commands:
-                    while True:
-                        now = time.monotonic()
-                        core.ui_ms = self.ui_ms
-                        if self.stop_event.is_set():
-                            self.stop_event.clear()
-                            while not self.actions.empty():
-                                try: self.actions.get_nowait()
-                                except queue.Empty: break
-                            core.stop('操作者请求全部锁存停机')
-                        if self.close_event.is_set() and closing is None:
-                            closing = now
-                            needed_stop = core.owns or core.latched
-                            if core.owns:
-                                core.stop('关闭连接')
-                        # Bound work so incoming UI events cannot starve feedback/STOP.
-                        for _ in range(16):
-                            if closing is not None or self.stop_event.is_set(): break
-                            try: a = self.actions.get_nowait()
-                            except queue.Empty: break
+            while True:
+                now = time.monotonic()
+                core.ui_ms = self.ui_ms
+                if self.stop_event.is_set():
+                    self.stop_event.clear()
+                    while not self.actions.empty():
+                        try: self.actions.get_nowait()
+                        except queue.Empty: break
+                    core.stop('操作者请求全部锁存停机')
+                if self.close_event.is_set() and closing is None:
+                    closing = now
+                    needed_stop = core.owns or core.latched
+                    if core.owns:
+                        core.stop('关闭连接')
+                # Bound work so incoming UI events cannot starve feedback/STOP.
+                for _ in range(16):
+                    if closing is not None or self.stop_event.is_set(): break
+                    try: a = self.actions.get_nowait()
+                    except queue.Empty: break
+                    try:
+                        if a.name == 'enable': core.enable(*a.args, now)
+                        elif a.name == 'enable_all':
+                            queued, skipped = core.enable_many(a.args[0], a.args[1], now)
+                            if queued:
+                                core.events.append(('message',
+                                    '全部使能请求已入队：ID' + '、'.join(map(str, queued)) +
+                                    f'（零力矩，{a.args[1]:g} 秒；以表格 ACTIVE 为准）'))
+                            for mid, why in skipped:
+                                core.events.append(('message', f'ID{mid} 未入队：{why}'))
+                        elif a.name == 'apply': core.apply(*a.args, now)
+                        elif a.name == 'mode': core.request_mode(*a.args, now)
+                        elif a.name == 'disable': core.disable(*a.args, now)
+                        elif a.name == 'select' and core.token: core.send(SELECT, bytes([a.args[0]]))
+                    except (ValueError, TypeError) as exc:
+                        core.events.append(('message', str(exc)))
+                if not self.record_requests.empty() and closing is None:
+                    if self.record_requests.get_nowait():
+                        if core.info and (not recorder or recorder.finished.is_set()):
+                            info = dict(core.info, port=self.port, host_nonce=core.nonce, protocol=1)
                             try:
-                                if a.name == 'enable': core.enable(*a.args, now)
-                                elif a.name == 'enable_all':
-                                    queued, skipped = core.enable_many(a.args[0], a.args[1], now)
-                                    if queued:
-                                        core.events.append(('message',
-                                            '全部使能请求已入队：ID' + '、'.join(map(str, queued)) +
-                                            f'（零力矩，{a.args[1]:g} 秒；以表格 ACTIVE 为准）'))
-                                    for mid, why in skipped:
-                                        core.events.append(('message', f'ID{mid} 未入队：{why}'))
-                                elif a.name == 'apply': core.apply(*a.args, now)
-                                elif a.name == 'mode': core.request_mode(*a.args, now)
-                                elif a.name == 'disable': core.disable(*a.args, now)
-                                elif a.name == 'select' and core.token: core.send(SELECT, bytes([a.args[0]]))
-                            except (ValueError, TypeError) as exc:
-                                core.events.append(('message', str(exc)))
-                        data = dev.read(2048)
-                        if data:
-                            rawlog.write(data)
-                            for frame in parser.feed(data, now): core.receive(frame, now)
-                        if closing is None:
-                            core.step(now)
-                        for wire in core.outbox:
-                            commands.write(json.dumps({'host_monotonic':now, 'type':wire[3], 'wire_hex':wire.hex()})+'\n')
-                            if dev.write(wire) != len(wire):
-                                raise OSError('串口未完整写入；连接中止')
-                        core.outbox.clear()
-                        for kind, value in core.events:
-                            self.events.put((kind, value))
-                            if kind == 'info':
-                                (folder/'session.json').write_text(json.dumps(dict(value, port=self.port, host_nonce=core.nonce, protocol=1), indent=2), encoding='utf-8')
-                            if kind == 'node':
-                                n = value
-                                writer.writerow((n['received'], n['stamp'], n['id'], n['bus'], n['model'],
-                                                 n['phase'], n['flags'], n['p'], n['v'], n['t'], n['temp'],
-                                                 n['fb_age'], n['p_age'], n['v_age'], *n['target'],
-                                                 n['faults'], n['fault_word'], n['warning_word']))
-                            if kind == 'state':
-                                confirmed = value['latched'] and value['stop_pending'] == 0
-                        core.events.clear()
-                        if closing is not None and (not needed_stop or confirmed or now-closing > .7):
-                            break
+                                writer = SessionLog(self.log_root, info, self.events)
+                                writer.start()
+                            except RuntimeError as exc:
+                                self.events.put(('record_error', str(exc)))
+                            else:
+                                recorder = writer
+                        else:
+                            self.events.put(('record_error', '请先连接并等待握手确认'))
+                    elif recorder:
+                        recorder.finished.set()
+                data = dev.read(2048)
+                if data:
+                    for frame in parser.feed(data, now): core.receive(frame, now)
+                if closing is None:
+                    core.step(now)
+                for wire in core.outbox:
+                    if dev.write(wire) != len(wire):
+                        raise OSError('串口未完整写入；连接中止')
+                if recorder and not recorder.finished.is_set() and (data or core.outbox):
+                    nodes = [v for k, v in core.events if k == 'node']
+                    recorder.append((now, data, tuple(core.outbox), nodes))
+                core.outbox.clear()
+                for kind, value in core.events:
+                    self.events.put((kind, value))
+                    if kind == 'state':
+                        confirmed = value['latched'] and value['stop_pending'] == 0
+                core.events.clear()
+                if closing is not None and (not needed_stop or confirmed or now-closing > .7):
+                    break
         except Exception as exc:
             # Best effort only; board leases/watchdog remain independent of host I/O.
             if dev is not None and core.owns:
@@ -553,6 +666,9 @@ class Worker:
             if dev is not None:
                 try: dev.close()
                 except Exception: pass
+            if recorder:
+                recorder.finished.set()
+                recorder.join()
             self.events.put(('closed', '全部停机已确认' if confirmed else
                              '连接已关闭；无本窗口受控电机' if not core.owns and not needed_stop and not core.latched else
                              '连接已关闭；物理停机未确认，请检查急停 / 供电，勿认为电机已停稳'))

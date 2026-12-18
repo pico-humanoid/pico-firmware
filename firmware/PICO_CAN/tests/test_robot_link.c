@@ -227,7 +227,9 @@ static void disable_tests(void) {
   MotorNetwork_OnFrame(&network, 2, &f);
   assert(network.motors[0].phase == MOTOR_IDLE);
   idle(1);
+  network.motors[0].measured_velocity = 4.0f; /* Coasting in confirmed DEBUG. */
   command(R14_ENABLE, &id, 1);
+  assert(answer[3] == R14_ACK && answer[15] == 0);
   assert(network.motors[0].phase == MOTOR_STOP_WAIT);
   command(R14_DISABLE, &id, 1);
   MotorNetwork_Step(&network, ++clock_ms, sent, NULL);
@@ -267,6 +269,7 @@ static void telemetry_tests(bool dump) {
   link.next_state = 0;
   link.next_node = 1000;
   link.next_selected = 1000;
+  network.rc_owns_modes = true; /* Bit 1 alone must never imply a confirmed stop. */
   RobotLink_Step(&link, &network, &h, clock_ms, capture, dump ? &h : NULL);
   assert(answer[3] == R14_STATE && answer_size == 111);
   if (dump) {
@@ -303,6 +306,38 @@ static void host_and_workbench(void) {
   assert(!network.fault_latched && network.host_controlled == 1);
   command(R14_STOP, NULL, 0);
   assert(network.fault_latched && !network.host_controlled);
+}
+
+static void damping_handover(void) {
+  init();
+  hello(103);
+  active(1);
+  network.motors[0].feedback.mode = 2;
+  network.motors[0].feedback.velocity = 6;
+  assert(MotorNetwork_RequestMode(&network, BOARD_FSM_DAMPING, MODE_RC, clock_ms));
+  uint8_t old_set[12] = {1, 0};
+  command(R14_SET, old_set, sizeof old_set);
+  assert(!link.controlled && !network.fault_latched);
+  assert(answer[3] == R14_ACK && answer[15] == R14_ACK_RETIRED);
+  assert(network.motors[0].command.kd > 0);
+  uint8_t id = 1;
+  command(R14_DISABLE, &id, 1);
+  assert(answer[15] == R14_ACK_RETIRED && network.fsm.target == BOARD_FSM_DAMPING);
+  RobotLink_TransportFault(&link, &network, clock_ms);
+  assert(!network.fault_latched);
+  command(R14_STOP, NULL, 0);
+  assert(network.fault_latched && network.stop_reason == MOTOR_STOP_REQUEST);
+
+  init();
+  hello(104);
+  active(1);
+  network.motors[0].feedback.mode = 2;
+  network.motors[0].feedback.velocity = -5;
+  uint8_t mode = BOARD_FSM_DAMPING;
+  command(R14_MODE, &mode, 1);
+  assert(answer[15] == 0 && !link.controlled && network.damping_takeover);
+  RobotLink_TransportFault(&link, &network, clock_ms);
+  assert(network.fault_latched && network.stop_reason == MOTOR_STOP_TRANSPORT);
 }
 
 static void mode_protocol(void) {
@@ -343,6 +378,7 @@ int main(int argc, char **argv) {
     return 0;
   }
   host_and_workbench();
+  damping_handover();
   mode_protocol();
   parser_tests();
   lease_batch_tests();

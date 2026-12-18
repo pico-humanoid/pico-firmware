@@ -3,8 +3,11 @@
 #include "Modules/motor_network.h"
 #define ROBOT_LINK_MAX_PAYLOAD 160U
 #define ROBOT_LINK_MAX_PACKET (16U + ROBOT_LINK_MAX_PAYLOAD)
-#define ROBOT_LINK_SIGNATURE 0x14A20C02UL
+/* Older clients issue a global STOP on a retired SET during RC takeover. */
+#define ROBOT_LINK_SIGNATURE 0x14A20C03UL
 #define ROBOT_LINK_HOST_MS 150U
+/* R14_ACK status: 0 accepted, 1 rejected, 2 retired by DEBUG -> DAMPING. */
+#define R14_ACK_RETIRED 2U
 /* CRC16-CCITT, LE fields. Binary only; see docs/Robot14_Tuning.md. */
 enum {
   R14_HELLO = 1,

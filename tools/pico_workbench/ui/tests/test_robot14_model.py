@@ -1,4 +1,5 @@
 import contextlib
+import json
 import math
 from pathlib import Path
 import queue
@@ -30,9 +31,9 @@ def state(latched=0):
     return (r.STATE, 100, 123, r.STATE_DATA.pack(100,latched,0,*([0]*22)))
 
 
-def fsm(mode=r.STANDBY, dest=None, stopped=False):
+def fsm(mode=r.STANDBY, dest=None, stopped=False, rc=False):
     dest = mode if dest is None else dest
-    return (r.FSM, 100, 123, r.FSM_DATA.pack(mode,dest,int(mode!=dest),0,127,127,stopped))
+    return (r.FSM, 100, 123, r.FSM_DATA.pack(mode,dest,int(mode!=dest),0,127,127,stopped | (rc << 1)))
 
 
 def accepted(core, kind, mid, now):
@@ -96,7 +97,7 @@ class CodecTests(unittest.TestCase):
             core.receive(frames[0],0)
         state = next(value for kind, value in core.events if kind == 'fsm')
         self.assertEqual(state, dict(state='ZERO_TORQUE', target='ZERO_TORQUE', pending=False,
-                                     fault=0, members=0x3fff, acks=0x3fff, stopped=False))
+                                     fault=0, members=0x3fff, acks=0x3fff, stopped=False, rc_owns_modes=True))
         self.assertEqual(core.nodes[1]['p'],1.25)
         self.assertAlmostEqual(core.nodes[1]['v'],-.1)
         self.assertEqual(core.nodes[1]['v_age'],0)
@@ -124,7 +125,24 @@ class ControllerTests(unittest.TestCase):
         self.assertEqual([p[3] for p in c.outbox],[r.PING])
         self.assertFalse(c.owns)
 
+    def test_diagnostic_reasons_are_session_scoped_and_do_not_extend_lease(self):
+        c = self.c
+        c.events.clear()
+        d = r.DIAGNOSTIC_DATA.pack(1, 13, 1, 11, 4, 5, 0)
+        c.receive((r.DIAGNOSTIC, 100, 999, d), .1)
+        c.receive((r.DIAGNOSTIC, 100, 123, d[:-1]), .1)
+        self.assertFalse(c.events)
+        c.receive((r.DIAGNOSTIC, 100, 123, d), .1)
+        self.assertIn('RC_SIGNAL', c.events[-1][1])
+        d = r.DIAGNOSTIC_DATA.pack(2, 9, 1, 11, 5, 6, -123)
+        c.receive((r.DIAGNOSTIC, 101, 123, d), .2)
+        self.assertIn('EFFORT', c.events[-1][1])
+        self.assertIn('-123', c.events[-1][1])
+        self.assertEqual(c.last_rx, 0)
+        self.assertFalse(c.outbox)
+
     def test_wrong_info_and_old_firmware(self):
+        with self.assertRaises(ValueError):self.c.receive(info(self.c,signature=0x14A20C02),0)
         with self.assertRaises(ValueError):self.c.receive(info(self.c,signature=0),0)
         with self.assertRaises(ValueError):r.Controller(0).step(3.01)
         c=r.Controller(0,nonce=20);c.receive(info(self.c),0);self.assertEqual(c.token,0)
@@ -143,6 +161,26 @@ class ControllerTests(unittest.TestCase):
         self.assertEqual([m for m, _ in skipped], [2])
         self.assertEqual(sum(1 for w in c.outbox if w[3] == r.ENABLE), 2)
         self.assertEqual(sorted(c.deadlines), [1, 3])
+
+    def test_moving_enable_needs_confirmed_debug_and_starts_neutral(self):
+        c = self.c
+        c.nodes[1]['v'] = -5
+        c.nodes[2]['v'] = 4
+        for frame in (fsm(), fsm(r.STANDBY, r.DEBUG), fsm(r.DAMPING)):
+            c.receive(frame, 0)
+            with self.assertRaises(ValueError): c.enable(1, 10, 0)
+        self.assertFalse(c.outbox)
+        c.receive(fsm(r.DEBUG, rc=True), 0)
+        c.nodes[3]['fault_word'] = 1
+        c.nodes[4]['v_age'] = 301
+        c.enable(1, 10, 0)
+        queued, skipped = c.enable_many([2, 3, 4, 8], 10, 0)
+        self.assertEqual(queued, [2])
+        self.assertEqual([mid for mid, _ in skipped], [3, 4, 8])
+        for mid in (1, 2): accepted(c, r.ENABLE, mid, .01)
+        c.step(.02)
+        self.assertEqual(c.targets, {1: r.ZERO, 2: r.ZERO})
+        self.assertEqual(r.Parser().feed(c.outbox[-1], .02)[0][3], b'\x03\x00' + bytes(20))
 
     def test_no_set_before_enable_ack(self):
         c=self.c;c.enable(1,10,0);c.step(.01)
@@ -194,6 +232,36 @@ class ControllerTests(unittest.TestCase):
         self.assertEqual(self.kinds(), [r.PING])
         with self.assertRaises(ValueError): c.request_mode(r.DAMPING,0)
         with self.assertRaises(ValueError): c.enable(1,10,0)
+
+    def test_damping_from_running_debug_cancels_old_targets(self):
+        c = self.c
+        c.receive(state(), 0); c.receive(fsm(r.DEBUG), 0)
+        self.arm(); c.apply(1, (0,0,.25,0,0), .01); c.step(.01)
+        self.assertIn(r.SET, self.kinds())
+        c.request_mode(r.DAMPING, .02)
+        self.assertEqual(self.kinds(), [r.MODE])
+        self.assertFalse(c.targets or c.deadlines)
+        c.receive((r.ACK,c.seq,123,bytes((r.MODE,0,r.DAMPING))), .03)
+        c.receive(fsm(r.DAMPING), .04); c.step(.05)
+        self.assertIn(r.KEEP_DAMPING, self.kinds())
+        self.assertNotIn(r.SET, self.kinds())
+
+    def test_rc_takeover_retires_debug_before_or_after_late_ack(self):
+        for first in ('fsm', 'ack'):
+            c = r.Controller(0)
+            c.receive(info(c),0); c.receive(state(),0); c.receive(fsm(r.DEBUG),0)
+            c.receive(node(),0); c.enable(1,10,0); accepted(c,r.ENABLE,1,0)
+            c.step(.01)
+            self.assertIn(r.SET,[wire[3] for wire in c.outbox])
+            retired = (r.ACK,c.seq,123,bytes((r.SET,r.ACK_RETIRED,0)))
+            pending = fsm(r.DEBUG, r.DAMPING)
+            for frame in ((pending, retired) if first == 'fsm' else (retired, pending)):
+                c.receive(frame, .02)
+                self.assertFalse(c.owns or c.latched or c.outbox)
+            c.receive(fsm(r.DAMPING), .03); c.step(.06)
+            self.assertEqual([wire[3] for wire in c.outbox], [r.PING])
+            c.stop('stop'); c.receive(retired,.07)
+            self.assertEqual([wire[3] for wire in c.outbox], [r.STOP])
 
     def test_stale_or_missing_mode_telemetry(self):
         c = self.c
@@ -350,15 +418,41 @@ class WorkerTests(unittest.TestCase):
         self.w.submit('enable',1,10)
         self.wait_for(lambda:any(k==r.SET for k,d in self.fake.writes))
 
-    def test_readonly_and_log(self):
+    def test_readonly_has_no_files_by_default(self):
         self.assertFalse(any(k in (r.ENABLE,r.SET,r.STOP) for k,d in self.fake.writes))
         self.w.close();self.w.thread.join(2)
-        folder=next(Path(self.temp.name).iterdir())
-        self.assertTrue((folder/'nodes.csv').exists())
-        self.assertTrue((folder/'commands.jsonl').exists())
-        self.assertTrue((folder/'session.json').exists())
+        self.assertFalse(list(Path(self.temp.name).iterdir()))
         self.assertTrue(self.fake.closed)
         self.assertFalse(any(k==r.STOP for k,d in self.fake.writes))
+
+    def test_record_only_requested_intervals_and_flush_on_close(self):
+        for index in range(2):
+            mark = len(self.events)
+            self.w.set_recording(True)
+            self.wait_for(lambda: any(k == 'recording' for k,v in self.events[mark:]))
+            folder = next(v for k,v in self.events[mark:] if k == 'recording')
+            mark = len(self.events)
+            self.wait_for(lambda: any(k == 'node' for k,v in self.events[mark:]))
+            if index == 0:
+                self.w.set_recording(False)
+            else:
+                self.w.close()
+            self.wait_for(lambda: ('saved', folder) in self.events)
+            self.assertGreater(len((folder/'nodes.csv').read_text().splitlines()), 1)
+            self.assertTrue((folder/'wire.bin').stat().st_size)
+            self.assertTrue((folder/'commands.jsonl').is_file())
+            self.assertEqual(json.loads((folder/'session.json').read_text())['uid'], bytes(range(12)).hex())
+        self.assertEqual(len(list(Path(self.temp.name).iterdir())), 2)
+        self.assertFalse(any(k in (r.ENABLE,r.SET,r.STOP) for k,d in self.fake.writes))
+
+    def test_recording_error_does_not_close_serial_or_block_stop(self):
+        self.enable()
+        with patch.object(Path, 'mkdir', side_effect=OSError('disk full')):
+            self.w.set_recording(True)
+            self.wait_for(lambda: any(k == 'record_error' for k,v in self.events))
+        self.assertFalse(self.fake.closed)
+        self.w.submit('stop')
+        self.wait_for(lambda: any(k == r.STOP for k,d in self.fake.writes))
 
     def test_enable_disable_disconnect(self):
         self.enable();mark=len(self.events)

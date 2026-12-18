@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).parent / 'vendor'))
 from serial.tools.list_ports import comports
 
 import platform_tools as tools
-from robot14_model import (Worker, topology, fresh, target, CAPS, DAMPING, FSM_FRESH,
+from robot14_model import (Worker, topology, fresh, enable_ready, target, CAPS, DAMPING, FSM_FRESH,
                            MODE_LABELS, manual_allowed, mode_allowed)
 
 
@@ -52,6 +52,7 @@ class Robot14Panel:
         self.fsm_received = 0
         self.last_error = None
         self.folder = None
+        self.recording = self.record_pending = False
         self.history = {i: deque(maxlen=800) for i in range(1, 15)}
         self.events = queue.Queue()
         self.build_thread = None
@@ -59,7 +60,18 @@ class Robot14Panel:
         self.resetting = False
         f = ttk.Frame(self.window, padding=12)
         f.pack(fill='both', expand=True)
-        ttk.Label(f, text='Robot14 · 整机监视 / MIT 阻抗调参', style='Title.TLabel').pack(anchor='w')
+        header = ttk.Frame(f)
+        header.pack(fill='x')
+        ttk.Label(header, text='Robot14 · 整机监视 / MIT 阻抗调参', style='Title.TLabel').pack(side='left')
+        self.build_button = ttk.Button(header, text='仅编译', command=self.build)
+        self.build_button.pack(side='right')
+        self.build_type = ttk.Combobox(header, state='readonly', width=8, values=('Debug', 'Release'))
+        self.build_type.current(0)
+        self.build_type.pack(side='right', padx=6)
+        self.preset = ttk.Combobox(header, state='readonly', width=15,
+                                   values=('Robot14-FSM14', 'Robot14-FSM7', 'RcBench'))
+        self.preset.current(0)
+        self.preset.pack(side='right')
         ttk.Label(f, text='CAN2：RS00 1–3 / RS10P 4–7　 CAN3：RS00 8–10 / RS10P 11–14　'
                   'CAN1：BMS + 电源板（双设备共享总线）', wraplength=1200).pack(anchor='w', pady=4)
         bar = ttk.Frame(f)
@@ -72,12 +84,6 @@ class Robot14Panel:
         self.connect_button.pack(side='left')
         self.disconnect_button = ttk.Button(bar, text='断开', command=self.disconnect, state='disabled')
         self.disconnect_button.pack(side='left', padx=6)
-        self.build_button = ttk.Button(bar, text='仅编译', command=self.build)
-        self.build_button.pack(side='right')
-        self.preset = ttk.Combobox(bar, state='readonly', width=15,
-                                   values=('Robot14-FSM14', 'Robot14-FSM7', 'RcBench'))
-        self.preset.current(0)
-        self.preset.pack(side='right')
         self.reset_button = ttk.Button(bar, text='复位开发板（清锁存）', command=self.reset_mcu)
         self.reset_button.pack(side='right', padx=6)
         self.status = tk.StringVar(value='未连接；请先手动烧录本次 Robot14 固件。连接不使能、不复位、不烧录。')
@@ -166,9 +172,12 @@ class Robot14Panel:
         self.output.pack(fill='both', expand=True)
         foot = ttk.Frame(f)
         foot.pack(fill='x')
-        self.log_path = tk.StringVar(value='连接后自动保存 nodes.csv 与串口 / 命令记录。')
-        ttk.Label(foot, textvariable=self.log_path, wraplength=1050).pack(side='left')
-        ttk.Button(foot, text='导出本次 CSV', command=self.export_csv).pack(side='right')
+        self.log_path = tk.StringVar(value='未记录 · 连接后可手动开始记录')
+        self.record_button = ttk.Button(foot, text='开始记录', state='disabled', command=self.toggle_recording)
+        self.record_button.pack(side='left', padx=4)
+        self.export_button = ttk.Button(foot, text='导出本次 CSV', state='disabled', command=self.export_csv)
+        self.export_button.pack(side='right')
+        ttk.Label(foot, textvariable=self.log_path, wraplength=810).pack(side='left')
         self.refresh()
         self.window.protocol('WM_DELETE_WINDOW', self.close)
         self.timer = self.window.after(40, self.poll)
@@ -208,6 +217,8 @@ class Robot14Panel:
         self.operator.set(False)
         self.connected = False
         self.folder = None
+        self.recording = self.record_pending = False
+        self.log_path.set('未记录 · 连接后可手动开始记录')
         self.worker = Worker(self.ports[self.port.current()]['device'], LOGS)
         self.worker.start()
         self.status.set('连接中：验证 Robot14 版本与保护签名；未发使能命令。')
@@ -226,7 +237,8 @@ class Robot14Panel:
                 messagebox.showwarning('整组阻尼', '请先勾选下方硬件安全确认。', parent=self.window)
                 return
             ids = '、'.join(str(i) for i in range(1, 15) if self.fsm['members'] & (1 << (i-1)))
-            if not messagebox.askyesno('切换到整组阻尼', f'将使能成员 ID {ids} 并持续施加速度阻尼。\n'
+            if not messagebox.askyesno('切换到整组阻尼', f'将撤销调试目标并对成员 ID {ids} 施加速度阻尼。\n'
+                    '调试模式下允许转动中接管，并会使能待机成员。\n'
                     '本窗口将持续续约。点击“零力矩待机”可请求整组失能。确认继续？', parent=self.window):
                 return
         if self.worker is worker and self.connected and not self.latched:
@@ -257,15 +269,18 @@ class Robot14Panel:
             return
         if messagebox.askyesno('逐台使能确认', f'CAN{bus} / {model} / ID{mid}\n'
                 f'以零力矩进行 MIT 握手并使能，{seconds:g} 秒后自动停机。\n'
-                '零力矩不等于机械锁止；会失去重力支撑。确认继续？', parent=self.window):
+                '调试模式允许转动中使能。零力矩不保持重力负载。确认继续？', parent=self.window):
             # A modal dialog stops regular Tk polling; explicitly refresh heartbeat,
             # but existing controlled motors have already stopped on a >200ms pause.
             if self.worker:
                 self.worker.alive()
                 self.worker.submit('enable', mid, seconds)
 
+    def ready_ids(self, now):
+        return [i for i in range(1, 15) if enable_ready(self.nodes.get(i), now, self.fsm)]
+
     def enable_all(self):
-        """逐台发零力矩 ENABLE；只处理当前有新鲜、静止 IDLE 读数的电机。"""
+        """逐台发零力矩 ENABLE，只有已确认的调试模式允许转动中使能。"""
         if not self.operator.get():
             messagebox.showwarning('先确认硬件安全', '确认固定 / 支撑、空载与独立急停后勾选安全确认。', parent=self.window)
             return
@@ -275,20 +290,17 @@ class Robot14Panel:
         except ValueError:
             messagebox.showerror('时长', '使能时长须为 1–60 秒。', parent=self.window)
             return
-        now = time.monotonic()
-        ready = [i for i in range(1, 15)
-                 if fresh(self.nodes.get(i), now) and self.nodes[i]['phase'] == 'IDLE'
-                 and abs(self.nodes[i]['v']) <= .1]
+        ready = self.ready_ids(time.monotonic())
         if not ready:
-            messagebox.showinfo('没有可安全使能的电机',
-                                '当前没有电机同时满足：有新鲜读数、IDLE、静止（|v|≤0.1）。',
+            messagebox.showinfo('没有可使能的电机',
+                                '请检查成员状态和反馈。转动中使能请先确认已进入调试模式。',
                                 parent=self.window)
             return
         text = '、'.join(f'ID{i}' for i in ready)
         if messagebox.askyesno('全部使能确认',
                 f'将逐台发送零力矩使能：\n{text}\n\n'
-                f'每台 {seconds:g} 秒后自动停机；没有新鲜/静止读数的电机会被跳过。\n'
-                '这不是固件“一键全使能”，板端仍逐台校验 IDLE、静止与握手。\n'
+                f'每台 {seconds:g} 秒后自动停机。调试模式下会包含正在转动的电机。\n'
+                '板端逐台检查 IDLE、反馈和使能握手。\n'
                 '零力矩不保持重力负载。确认继续？', parent=self.window):
             # The modal dialog pauses Tk polling; keep the host lease alive.
             if self.worker:
@@ -354,6 +366,8 @@ class Robot14Panel:
     def build(self):
         if self.busy() or self.building: return
         preset = self.preset.get()
+        if self.build_type.get() == 'Release':
+            preset += '-Release'
         self.building = True
         def run():
             try:
@@ -371,13 +385,20 @@ class Robot14Panel:
         self.build_thread = threading.Thread(target=run, daemon=True)
         self.build_thread.start()
 
+    def toggle_recording(self):
+        if self.record_pending or not self.connected or not self.busy(): return
+        self.record_pending = True
+        self.record_button.configure(state='disabled')
+        self.worker.set_recording(not self.recording)
+
     def export_csv(self):
-        if not self.folder or not (self.folder/'nodes.csv').exists(): return
-        if self.busy():
-            messagebox.showinfo('先断开', '请先断开连接，让本次 CSV 完整落盘后导出。', parent=self.window)
-            return
+        if self.busy() or self.recording or self.record_pending or not self.folder: return
         path = filedialog.asksaveasfilename(parent=self.window, defaultextension='.csv', initialfile='robot14-nodes.csv')
-        if path: shutil.copyfile(self.folder/'nodes.csv', path)
+        if path:
+            try:
+                shutil.copyfile(self.folder/'nodes.csv', path)
+            except OSError as exc:
+                messagebox.showerror('导出失败', str(exc), parent=self.window)
 
     def update_table(self, now):
         for mid in range(1, 15):
@@ -439,7 +460,8 @@ class Robot14Panel:
         elif kind=='fsm':
             self.fsm, self.fsm_received = value, time.monotonic()
             target = f" → {value['target']}（等待确认）" if value['pending'] else ''
-            self.fsm_text.set(f"整机 {value['state']}{target}　确认掩码 0x{value['acks']:04X} / "
+            source = '遥控器 CH5 已接管　' if value.get('rc_owns_modes') else ''
+            self.fsm_text.set(f"{source}整机 {value['state']}{target}　确认掩码 0x{value['acks']:04X} / "
                               f"0x{value['members']:04X}　整组失能反馈{'已确认' if value['stopped'] else '未确认'}")
         elif kind=='mode_request':
             self.requested_mode = value
@@ -460,11 +482,17 @@ class Robot14Panel:
             lines += [f'CAN{i+1}: '+ ' / '.join(map(str, bus)) for i,bus in enumerate(value['can'])]
             lines += ['电压不是自动使能条件；未实现电源安全互锁。']
             self.health_text.set('\n'.join(lines))
-        elif kind=='folder':
-            from pathlib import Path
-            self.folder = Path(value)
-            self.log_path.set(value)
+        elif kind=='diagnostic':
+            self.log(value)
+        elif kind in ('recording', 'saved', 'record_error'):
+            self.record_pending = False
+            self.recording = kind == 'recording'
+            self.folder = value if kind == 'saved' else None
+            label = {'recording': '记录中', 'saved': '已保存', 'record_error': '记录失败'}[kind]
+            self.log_path.set(f'{label} · {value}')
+            self.log(self.log_path.get())
         elif kind=='closed':
+            self.recording = self.record_pending = False
             self.fsm = self.requested_mode = None
             self.fsm_text.set('等待板端状态')
             self.connected = False
@@ -501,6 +529,12 @@ class Robot14Panel:
         busy = self.busy()
         for button in (self.connect_button, self.refresh_button, self.build_button):
             button.configure(state='disabled' if busy or self.building else 'normal')
+        for combo in (self.preset, self.build_type):
+            combo.configure(state='disabled' if busy or self.building else 'readonly')
+        can_record = busy and self.connected and not self.record_pending and not self.closing
+        self.record_button.configure(text='停止记录' if self.recording else '开始记录',
+                                     state='normal' if can_record else 'disabled')
+        self.export_button.configure(state='normal' if self.folder and not busy else 'disabled')
         self.reset_button.configure(state='disabled' if self.building or self.resetting else 'normal')
         self.port.configure(state='disabled' if busy else 'readonly')
         self.disconnect_button.configure(state='normal' if busy else 'disabled')
@@ -515,10 +549,8 @@ class Robot14Panel:
             button.configure(state='normal' if allowed else 'disabled')
         can_control = (can_control and (not self.fsm or fsm_fresh) and
                        manual_allowed(self.fsm, self.requested_mode))
-        self.enable_button.configure(state='normal' if can_control and fresh(n, now) and n['phase']=='IDLE' else 'disabled')
-        ready = [i for i in range(1, 15)
-                 if fresh(self.nodes.get(i), now) and self.nodes[i]['phase'] == 'IDLE'
-                 and abs(self.nodes[i]['v']) <= .1]
+        ready = self.ready_ids(now)
+        self.enable_button.configure(state='normal' if can_control and int(self.motor.get()) in ready else 'disabled')
         self.enable_all_button.configure(state='normal' if can_control and ready else 'disabled')
         self.apply_button.configure(state='normal' if can_control and fresh(n, now, True) else 'disabled')
         self.disable_button.configure(state='normal' if can_control and n and n['phase'] not in ('IDLE', 'FAULT') else 'disabled')

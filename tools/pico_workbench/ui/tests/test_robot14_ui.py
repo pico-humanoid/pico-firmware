@@ -46,6 +46,11 @@ class Robot14UiTests(unittest.TestCase):
             p.poll()
         publish(state()); refresh()
         self.assertTrue(p.mode_buttons[model.DAMPING].instate(['disabled']))
+        publish(fsm(model.DEBUG, rc=True)); refresh()
+        self.assertIn('遥控器 CH5 已接管', p.fsm_text.get())
+        self.assertTrue(p.mode_buttons[model.DAMPING].instate(['disabled']))
+        self.assertFalse(p.mode_buttons[model.STANDBY].instate(['disabled']))
+        self.assertEqual(str(p.stop_button['state']), 'normal')
         publish(fsm()); refresh()
         with patch('robot14_tuning.messagebox.showwarning') as warn:
             p.mode_buttons[model.DAMPING].invoke(); warn.assert_called_once()
@@ -119,6 +124,28 @@ class Robot14UiTests(unittest.TestCase):
             p.enable();self.assertIn('CAN3 / RS10P / ID14',ask.call_args.args[1])
         p.worker.submit.assert_called_once_with('enable',14,10.0)
 
+    def test_moving_debug_member_available_in_both_enable_buttons(self):
+        p = self.panel
+        p.worker = Mock(events=queue.Queue())
+        p.connected = True
+        p.operator.set(True)
+        c = model.Controller(0)
+        c.token = 123
+        c.receive(state(), time.monotonic())
+        c.receive(node(1), time.monotonic())
+        for kind, value in c.events: p.event(kind, value)
+        p.nodes[1]['v'] = -3
+        for mode, disabled in ((model.STANDBY, True), (model.DEBUG, False)):
+            c.receive(fsm(mode), time.monotonic())
+            p.event('fsm', c.fsm)
+            p.window.after_cancel(p.timer)
+            p.poll()
+            for button in (p.enable_button, p.enable_all_button):
+                self.assertEqual(button.instate(['disabled']), disabled)
+        with patch('robot14_tuning.messagebox.askyesno', return_value=True):
+            p.enable_all_button.invoke()
+        p.worker.submit.assert_called_once_with('enable_all', [1], 10.0)
+
     def test_health_invalid_is_not_zero_volts(self):
         p=self.panel
         c=model.Controller(0,nonce=1);c.token=123;c.receive(state(),0)
@@ -132,10 +159,14 @@ class Robot14UiTests(unittest.TestCase):
 
     def test_build_only_selected_preset(self):
         panel = self.panel
+        self.assertEqual(panel.build_type.get(), 'Debug')
         self.assertEqual(set(panel.preset['values']), {'Robot14-FSM7', 'Robot14-FSM14', 'RcBench'})
         with patch('robot14_tuning.subprocess.run') as run:
-            for name in panel.preset['values']:
-                panel.preset.set(name)
+            from itertools import product
+            for label, kind in product(panel.preset['values'], ('Debug', 'Release')):
+                panel.preset.set(label)
+                panel.build_type.set(kind)
+                name = label if kind == 'Debug' else label + '-Release'
                 panel.build()
                 panel.build_thread.join(timeout=3)
                 self.assertFalse(panel.build_thread.is_alive())
@@ -144,6 +175,23 @@ class Robot14UiTests(unittest.TestCase):
                 self.assertIsNone(panel.worker)
                 run.reset_mock()
                 panel.event('build_done', None)
+
+    def test_recording_requires_click_and_resets_on_close(self):
+        p = self.panel
+        p.worker = Mock(events=queue.Queue())
+        p.event('info', {'uid':'test'})
+        p.worker.set_recording.assert_not_called()
+        p.toggle_recording()
+        p.worker.set_recording.assert_called_once_with(True)
+        p.event('recording', 'test-log')
+        self.assertTrue(p.recording)
+        p.toggle_recording()
+        p.worker.set_recording.assert_called_with(False)
+        p.event('saved', 'test-log')
+        p.event('closed', '连接已关闭')
+        self.assertFalse(p.recording)
+        self.assertFalse(p.record_pending)
+        self.assertFalse(p.worker.submit.called)
 
     def test_refresh_prefers_board_and_clears_missing_port(self):
         import robot14_tuning as ui

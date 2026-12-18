@@ -27,6 +27,38 @@ int main(void) {
   /* Position 0 is the long pulse on this transmitter. */
   for(int i=0;i<3;i++) feed(&r,&n,&seq,&ms,2030);
   assert(n.rc_owns_modes && n.fsm.target==BOARD_FSM_ZERO_TORQUE);
+  /* A moving member still blocks ZERO -> DAMPING. Valid frames while waiting
+     for 0 are not a link loss, nor permission to replay a refused request. */
+  n.motors[2].measured_velocity = 0.2f;
+  for(int i=0;i<3;i++) feed(&r,&n,&seq,&ms,1500);
+  assert(r.need_low && n.fsm.target == BOARD_FSM_ZERO_TORQUE);
+  n.motors[2].measured_velocity = 0;
+  for(int i=0;i<6;i++) feed(&r,&n,&seq,&ms,1500);
+  assert(!n.fault_latched && r.need_low && n.fsm.target == BOARD_FSM_ZERO_TORQUE);
+  for(int i=0;i<3;i++) feed(&r,&n,&seq,&ms,2030);
+  assert(!r.need_low);
+  for(unsigned i=0;i<7;i++) n.motors[i].position_ms=n.motors[i].velocity_ms=ms;
+  /* Same radio, now in confirmed DEBUG with ID1 driving and ID3 coasting. */
+  MotorNetwork debug = n;
+  RcSwitch dr = r;
+  uint32_t ds = seq, dt = ms;
+  for(int i=0;i<3;i++) feed(&dr,&debug,&ds,&dt,1000);
+  assert(debug.fsm.pending && debug.fsm.target==BOARD_FSM_DEBUG_RESERVED);
+  BoardFsm_Step(&debug.fsm,dt,0x7f);
+  for(unsigned i=0;i<7;i++) debug.motors[i].phase=MOTOR_IDLE;
+  RobotMotor *active=&debug.motors[0];
+  active->phase=MOTOR_ACTIVE;
+  active->feedback_seen=true;
+  active->feedback_ms=active->command_ms=dt;
+  active->feedback=(RsFeedback){.mode=2,.velocity=-8};
+  active->command=(RsCommand){.torque=0.5f};
+  debug.motors[2].measured_velocity=0.2f;
+  for(int i=0;i<3;i++) feed(&dr,&debug,&ds,&dt,1500);
+  assert(!dr.need_low && debug.fsm.target==BOARD_FSM_DAMPING);
+  assert(active->phase==MOTOR_ACTIVE && active->command.kd>0 && !active->command.torque);
+  assert(debug.motors[2].phase==MOTOR_STOP_WAIT && debug.motors[2].enable_after_stop);
+  for(int i=0;i<6;i++) feed(&dr,&debug,&ds,&dt,1500);
+  assert(!debug.fault_latched && debug.mode_lease_ms==dt);
   /* A three-frame damping selection makes exactly one request. */
   for(int i=0;i<3;i++) feed(&r,&n,&seq,&ms,1500);
   assert(n.fsm.target==BOARD_FSM_DAMPING);

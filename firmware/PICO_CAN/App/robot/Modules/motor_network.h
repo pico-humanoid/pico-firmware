@@ -25,6 +25,7 @@ typedef struct {
   uint32_t position_ms, velocity_ms, feedback_ms, phase_ms, next_tx_ms,
       command_ms, stop_sent_ms;
   uint32_t rx_count, invalid, fault_word, warning_word;
+  float last_damping_kd; /* Gain in the last submitted damping frame, not a task tick. */
   bool position_seen, velocity_seen, feedback_seen, enable_after_stop,
       stop_submitted;
 } RobotMotor;
@@ -49,13 +50,13 @@ typedef struct {
   BoardFsm fsm;
   RobotModeSource mode_source;
   uint32_t mode_lease_ms;
-  bool disarm_confirmed, rc_owns_modes;
+  bool disarm_confirmed, rc_owns_modes, damping_takeover;
   uint16_t damping_sent;
   /* Exclusive USART1 writer in confirmed DEBUG. Bits use internal id-1. */
   uint16_t host_controlled;
   uint32_t damping_sent_ms[ROBOT_MOTOR_COUNT];
   RobotMotor motors[ROBOT_MOTOR_COUNT];
-  uint8_t cursor[2];
+  uint8_t cursor[2], poll_cursor[2];
   uint32_t next_poll_ms[2];
   uint16_t stop_pending;
   bool fault_latched;

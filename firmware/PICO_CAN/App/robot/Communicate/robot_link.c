@@ -48,7 +48,16 @@ void RobotLink_Init(RobotLink *l, const uint8_t uid[12], uint32_t seed) {
   l->seed = seed;
   l->selected = 1;
 }
+/* RC can take over before this tick's UART bytes are processed. The old
+   workbench lease must no longer own the drives or cancel their damping. */
+static void retire_debug(RobotLink *l, const MotorNetwork *n, uint32_t now) {
+  if (n->damping_takeover && l->controlled) {
+    l->controlled = 0;
+    l->next_state = now;
+  }
+}
 void RobotLink_TransportFault(RobotLink *l, MotorNetwork *n, uint32_t now) {
+  retire_debug(l, n, now);
   l->bad_frames++;
   l->used = 0;
   if ((l->controlled && driving(n)) ||
@@ -162,6 +171,7 @@ static void process(RobotLink *l, MotorNetwork *n, uint32_t now,
   uint32_t seq = u32(b + 6), token = u32(b + 10);
   uint8_t type = b[3];
   bool ok = false;
+  retire_debug(l, n, now);
   if (type == R14_STOP && !len) {
     MotorNetwork_StopAllCode(n, now, MOTOR_STOP_REQUEST, 0);
     l->controlled = 0;
@@ -191,6 +201,15 @@ static void process(RobotLink *l, MotorNetwork *n, uint32_t now,
   } else if (l->session && token == l->token && seq != 0 &&
              (int32_t)(seq - l->sequence) > 0) {
     l->sequence = seq;
+    if (n->damping_takeover &&
+        (type == R14_SET || type == R14_ENABLE || type == R14_DISABLE)) {
+      /* A late debug batch must neither replace damping nor trigger the
+         client's ordinary rejection -> global STOP path. STOP stays live. */
+      uint8_t ack[3] = {type, R14_ACK_RETIRED, len == 1 ? p[0] : 0};
+      l->rejected++;
+      (void)emit(l, R14_ACK, seq, ack, sizeof(ack), write, ctx);
+      return;
+    }
     if (type == R14_PING && !len)
       ok = true;
     else if (type == R14_ENABLE && len == 1 && p[0] >= 1 && p[0] <= 14) {
@@ -208,6 +227,7 @@ static void process(RobotLink *l, MotorNetwork *n, uint32_t now,
       ok = true;
     } else if (type == R14_MODE && len == 1) {
       ok = MotorNetwork_RequestMode(n, (BoardFsmMode)p[0], MODE_LINK, now);
+      retire_debug(l, n, now);
     } else if (type == R14_KEEP_DAMPING && !len) {
       ok = MotorNetwork_KeepDamping(n, MODE_LINK, now);
     } else if (type == R14_SET) {
@@ -313,6 +333,7 @@ static void node(RobotLink *l, MotorNetwork *n, unsigned i, uint32_t now,
 }
 void RobotLink_Step(RobotLink *l, MotorNetwork *n, const RobotLinkHealth *h,
                     uint32_t now, RobotLinkWrite write, void *ctx) {
+  retire_debug(l, n, now);
   for (unsigned i = 0; i < 14; i++)
     if (n->motors[i].phase == MOTOR_IDLE)
       l->controlled &= (uint16_t) ~(1U << i);
@@ -340,7 +361,7 @@ void RobotLink_Step(RobotLink *l, MotorNetwork *n, const RobotLinkHealth *h,
                        n->fsm.pending, (uint8_t)n->fsm.fault};
     w16(mode + 4, n->fsm.required);
     w16(mode + 6, n->fsm.acks);
-    mode[8] = n->disarm_confirmed;
+    mode[8] = (n->disarm_confirmed ? 1U : 0U) | (n->rc_owns_modes ? 2U : 0U);
     (void)emit(l, R14_FSM, now, mode, sizeof(mode), write, ctx);
     uint8_t b[95];
     w32(b, now);
