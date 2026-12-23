@@ -3,8 +3,9 @@
 #include "Peripheral/rs_motor.h"
 #include "board_fsm.h"
 #define ROBOT_LEG3_MASK 0x000BU /* CAN2: RS00 1,2 and RS10P 4 */
+#define ROBOT_LEG4_MASK 0x001BU /* CAN2: RS00 1,2 and RS10P 4,5 */
 static inline bool Robot_IsSingleLeg(uint16_t mask) {
-  return mask == ROBOT_LEG3_MASK;
+  return mask == ROBOT_LEG3_MASK || mask == ROBOT_LEG4_MASK;
 }
 typedef enum {
   MOTOR_IDLE,
@@ -46,7 +47,10 @@ enum {
   MOTOR_STOP_NEW_SESSION,
   MOTOR_STOP_HOST_LEASE,
   MOTOR_STOP_FSM_TIMEOUT,
-  MOTOR_STOP_RC_SIGNAL
+  MOTOR_STOP_RC_SIGNAL,
+  MOTOR_STOP_MODE_LOST,
+  MOTOR_STOP_MODE_READBACK,
+  MOTOR_STOP_WATCHDOG_READBACK
 };
 typedef enum { MODE_LOCAL, MODE_LINK, MODE_RC } RobotModeSource;
 typedef struct {
@@ -59,13 +63,13 @@ typedef struct {
   uint16_t host_controlled;
   uint32_t damping_sent_ms[ROBOT_MOTOR_COUNT];
   RobotMotor motors[ROBOT_MOTOR_COUNT];
-  uint8_t cursor[2];
+  uint8_t cursor[2], poll_cursor[2];
   uint32_t next_poll_ms[2];
   uint16_t stop_pending;
   bool fault_latched;
   uint32_t stop_generation;
   /* First stop reason, for the diagnostic R14_DEBUG frame. */
-  uint8_t stop_reason, stop_motor;
+  uint8_t stop_reason, stop_motor, stop_bits;
 } MotorNetwork;
 typedef bool (*RobotMotorSend)(void *context, uint8_t bus,
                                const CanFrame *frame, uint32_t now);

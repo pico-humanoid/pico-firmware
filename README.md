@@ -2,9 +2,15 @@
 
 [PICO-Humanoid](https://pico-humanoid.github.io/) 的固件子项目，负责关节、电池 BMS、电源板的 CAN 通信，以及设备状态、运行管理和上下位机接口。
 
-当前验证平台：**NUCLEO-G474RE + SN65HVD230 + USB-CAN-A**。仓库更新日期：2026-11-15。
+当前验证平台：**NUCLEO-G474RE + SN65HVD230 + USB-CAN-A**。桌面版更新于 2026-12-23。
 
-## 当前进展与时间线
+## 开发控制台 2026.12.23
+
+[Windows 与 Ubuntu 下载](https://github.com/pico-humanoid/pico-firmware/releases/tag/desktop-v2026.12.23) · [使用说明](docs/desktop-workbench.md) · [四电机实验结论和故障排查](docs/fsm4-experiment.md) · [实测数据](logs/2026-12-23/)
+
+CAN2 四电机与 ROS 2 通信、阻尼切换、Kd 回读、续约超时保护已实测。**ID 1 位置跟踪未通过，双轴协同未验收。** 下方为历史记录，早期 CAN1 接线与本轮不同。
+
+## 历史进展与时间线
 
 **截至2026年11月10日，电机与开发板的通信尚未完成，不能将后续成果回填成11月10日前已完成。** 基础CAN回环、USB-CAN对设备测试、固件编译及主机测试，与开发板直接访问电机是不同验证环节。
 
@@ -18,7 +24,7 @@
 | Ubuntu发布包 | 2026-11-15 Ubuntu24.04 x86_64原生包，含最新界面/实验及离线编译和OpenOCD烧录工具；[下载](https://github.com/pico-humanoid/pico-firmware/releases/tag/desktop-v2026.11.15) · [使用和验证边界](docs/Ubuntu_20261115.md) |
 | Windows发布包 | 用户提供的2026-11-14 Windows-x64快照；[发布下载](https://github.com/pico-humanoid/pico-firmware/releases/tag/desktop-v2026.11.14)，不能在Ubuntu上运行；Ubuntu见下方独立发行包 |
 
-当前电机实验使用CAN1（PA12 TX / PA11 RX，1Mbps）；10P ID1、00 ID2。BMS/电源板独立实验与电机链路分别记录。历史失败日志保留，不用软件PASS覆盖原始数据。
+早期电机实验使用CAN1（PA12 TX / PA11 RX，1Mbps）；10P ID1、00 ID2。BMS/电源板独立实验与电机链路分别记录。历史失败日志保留，不用软件PASS覆盖原始数据。
 
 ## 子模块与文档
 

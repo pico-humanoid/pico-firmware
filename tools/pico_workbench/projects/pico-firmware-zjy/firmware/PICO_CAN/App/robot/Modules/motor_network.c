@@ -62,7 +62,7 @@ static bool can_enable(const RobotMotor *m, uint32_t now) {
 /* Session setting only. Do not change impedance during a transition or
    while any of the three drives is controlled. Applies to RC and link. */
 bool MotorNetwork_SetDampingKd(MotorNetwork *n, uint16_t milli, uint32_t now) {
-  if (!n || milli > 800U || milli % 50U || n->fsm.required != ROBOT_LEG3_MASK ||
+  if (!n || milli > 800U || milli % 50U || !Robot_IsSingleLeg(n->fsm.required) ||
       n->fault_latched || n->host_controlled || n->fsm.pending ||
       n->fsm.state != BOARD_FSM_ZERO_TORQUE || n->fsm.target != BOARD_FSM_ZERO_TORQUE)
     return false;
@@ -268,6 +268,7 @@ void MotorNetwork_OnFrame(MotorNetwork *n, uint8_t bus, const CanFrame *f) {
     m->feedback_seen = true;
     m->rx_count++;
     if (fb.faults) {
+      if (!n->fault_latched) n->stop_bits = fb.faults;
       MotorNetwork_StopAllCode(n, now, MOTOR_STOP_MOTOR_FAULT, id);
       return;
     }
@@ -289,7 +290,7 @@ void MotorNetwork_OnFrame(MotorNetwork *n, uint8_t bus, const CanFrame *f) {
       phase(m, MOTOR_ACTIVE, now);
       if (!(n->host_controlled & (1U << (id - 1)))) m->command_ms = now;
     } else if (m->phase == MOTOR_ACTIVE && fb.mode != 2)
-      MotorNetwork_StopAll(n, now);
+      MotorNetwork_StopAllCode(n, now, MOTOR_STOP_MODE_LOST, id);
     uint16_t bit = 1U << (id - 1);
     if (n->fsm.pending && n->fsm.state != BOARD_FSM_SELF_CHECK && !n->fault_latched) {
       bool confirmed = n->fsm.target == BOARD_FSM_DAMPING
@@ -305,14 +306,16 @@ void MotorNetwork_OnFrame(MotorNetwork *n, uint8_t bus, const CanFrame *f) {
     return;
   }
   if ((f->id >> 24) == 21U && (uint8_t)f->id == ROBOT_HOST_ID && f->dlc == 8) {
-    m->fault_word = 0;
+    /* Retain type-21 fault bits until reset, even if the drive clears them
+       before the next round-robin NODE report. Warnings remain live. */
+    if (!n->fault_latched) m->fault_word = 0;
     m->warning_word = 0;
     for (unsigned i = 0; i < 4; i++) {
       m->fault_word |= (uint32_t)f->data[i] << (8 * i);
       m->warning_word |= (uint32_t)f->data[4 + i] << (8 * i);
     }
     if (m->fault_word)
-      MotorNetwork_StopAll(n, now);
+      MotorNetwork_StopAllCode(n, now, MOTOR_STOP_MOTOR_FAULT, id);
     return;
   }
   uint32_t raw;
@@ -339,13 +342,13 @@ void MotorNetwork_OnFrame(MotorNetwork *n, uint8_t bus, const CanFrame *f) {
   if (m->phase == MOTOR_MODE_WAIT && due(now, m->phase_ms) &&
       RsMotor_ReadReply(cfg, f, 0x7005, &raw)) {
     if (raw != 0)
-      MotorNetwork_StopAll(n, now);
+      MotorNetwork_StopAllCode(n, now, MOTOR_STOP_MODE_READBACK, id);
     else
       phase(m, MOTOR_WD_WRITE, now);
   } else if (m->phase == MOTOR_WD_WAIT && due(now, m->phase_ms) &&
              RsMotor_ReadReply(cfg, f, 0x7028, &raw)) {
     if (raw != ROBOT_DEVICE_WATCHDOG)
-      MotorNetwork_StopAll(n, now);
+      MotorNetwork_StopAllCode(n, now, MOTOR_STOP_WATCHDOG_READBACK, id);
     else
       phase(m, MOTOR_ZERO, now);
   }
@@ -506,9 +509,9 @@ void MotorNetwork_Step(MotorNetwork *n, uint32_t now, RobotMotorSend send,
     }
     if (sent || n->fault_latched || !due(now, n->next_poll_ms[b]))
       continue;
-    /* Read-only idle polling. Type 17 never enables or alters settings. */
+    /* Independent round-robin: active TX must not rewind idle reads. */
     for (unsigned k = 0; k < 7; k++) {
-      unsigned slot = (n->cursor[b] + k) % 7, i = start + slot;
+      unsigned slot = (n->poll_cursor[b] + k) % 7, i = start + slot;
       if (!(addressed(n) & (1U << i))) continue;
       RobotMotor *m = &n->motors[i];
       if (m->phase != MOTOR_IDLE)
@@ -520,7 +523,7 @@ void MotorNetwork_Step(MotorNetwork *n, uint32_t now, RobotMotorSend send,
               : 0x701B;
       CanFrame f = RsMotor_Read((uint8_t)(i + 1), index);
       if (send(ctx, (uint8_t)bus, &f, now)) {
-        n->cursor[b] = (uint8_t)((slot + 1) % 7);
+        n->poll_cursor[b] = (uint8_t)((slot + 1) % 7);
         n->next_poll_ms[b] = now + 5;
       }
       break;

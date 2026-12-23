@@ -77,7 +77,7 @@ static int32_t set_effort_milli;
 static bool set_fail(uint8_t reason, unsigned index, uint16_t age,
                      uint16_t command_age, float effort) {
   set_reason = reason;
-  set_motor = (uint8_t)(index + 1U);
+  set_motor = reason <= SET_REASON_LATCHED ? 0 : (uint8_t)(index + 1U);
   set_age = age;
   set_command_age = command_age;
   float scaled = effort * 1000.0f;
@@ -156,6 +156,8 @@ static void debug_frame(RobotLink *l, MotorNetwork *n, uint32_t now,
   w16(d + 6, m ? (uint16_t)(now - m->command_ms) : 0);
   w16(d + 8, kind == 2U ? (uint16_t)(int16_t)set_effort_milli : 0);
   if (kind == 1U && reason == MOTOR_STOP_TRANSPORT) d[8] = l->transport_detail;
+  if (kind == 1U && reason == MOTOR_STOP_MOTOR_FAULT) d[8] = n->stop_bits;
+  if (kind == 1U && reason == MOTOR_STOP_SET_REJECT) d[8] = l->reject_detail;
   (void)emit(l, R14_DEBUG, now, d, sizeof(d), write, ctx);
 }
 static void process(RobotLink *l, MotorNetwork *n, uint32_t now,
@@ -180,6 +182,7 @@ static void process(RobotLink *l, MotorNetwork *n, uint32_t now,
       l->sequence = 0;
       l->controlled = 0;
       l->session = true;
+      l->latched_reported = false;
     }
     l->host_ms = now;
     uint8_t info[28];
@@ -222,6 +225,7 @@ static void process(RobotLink *l, MotorNetwork *n, uint32_t now,
       else
         ok = batch(n, p, len, now);
       if (!ok) {
+        if (!n->fault_latched) l->reject_detail = set_reason;
         debug_frame(l, n, now, 2, write, ctx);
         if (l->controlled && driving(n))
           MotorNetwork_StopAllCode(n, now, MOTOR_STOP_SET_REJECT, set_motor);
@@ -328,7 +332,8 @@ void RobotLink_Step(RobotLink *l, MotorNetwork *n, const RobotLinkHealth *h,
   }
   if (!l->session)
     return;
-  if (n->fault_latched && !l->latched_reported) {
+  if (n->fault_latched && (!l->latched_reported || due(now, l->next_fault))) {
+    l->next_fault = now + 1000U;
     l->latched_reported = true;
     debug_frame(l, n, now, 1, write, ctx);
   }
@@ -352,7 +357,7 @@ void RobotLink_Step(RobotLink *l, MotorNetwork *n, const RobotLinkHealth *h,
     w16(mode + 6, n->fsm.acks);
     mode[8] = n->disarm_confirmed;
     (void)emit(l, R14_FSM, now, mode, sizeof(mode), write, ctx);
-    if (n->fsm.required == ROBOT_LEG3_MASK) {
+    if (Robot_IsSingleLeg(n->fsm.required)) {
       uint8_t kd[2];
       w16(kd, n->damping_kd_milli);
       (void)emit(l, R14_KD, now, kd, sizeof(kd), write, ctx);

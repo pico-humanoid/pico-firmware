@@ -4,6 +4,7 @@ Session tokens reject accidental stale/cross-firmware commands, NOT an auth laye
 The board remains the authoritative safety/phase owner. Host acceptance != motion.
 """
 import csv
+import robot14_faults as diag
 import math
 import json
 import queue
@@ -22,7 +23,8 @@ SET_KD, KD_REPORT = 10, 0x93
 STOP_DEBUG = 0x8F
 STOP_REASONS = ('未知原因', '反馈超时', '控制指令超时', '估算力矩超限', '电机握手超时',
                 '电机故障', '控制目标被拒绝', '通信故障', '收到停机请求', 'CAN 总线异常',
-                '控制会话变化', '上位机控制超时', '状态机超时', '遥控信号丢失')
+                '控制会话变化', '上位机控制超时', '状态机超时', '遥控信号丢失',
+                '电机意外退出运行模式', '运行模式回读不匹配', '电机看门狗回读不匹配')
 UART_ERRORS = {1: '串口数据滞留超过 50 ms', 2: '串口接收队列溢出', 4: '串口接收错误',
                8: '串口接收重启失败', 16: '串口发送失败', 32: '硬件接收溢出',
                64: '帧格式错误', 128: '检测到噪声'}
@@ -35,8 +37,12 @@ def stop_description(data):
         details = [text for bit, text in UART_ERRORS.items() if data[8] & bit]
         if details:
             label += ' · ' + '、'.join(details)
-    elif source and reason in (1, 2, 3, 4, 5, 6, 9, 11):
+    elif source and reason in (1, 2, 3, 4, 5, 6, 9, 11, 14, 15, 16):
         label += f' · CAN{source}' if reason == 9 else f' · ID {source}'
+    if reason == 5 and data[8]:
+        label += ' · ' + diag.bits(data[8], diag.FEEDBACK)
+    if reason == 6 and data[8]:
+        label += ' · ' + diag.reject_text(data[8])
     return f'{label}（停机码 {reason}）'
 
 
@@ -50,7 +56,7 @@ STANDBY, DAMPING, DEBUG = 1, 2, 3
 FSM_NAMES = ('SELF_CHECK', 'ZERO_TORQUE', 'DAMPING', 'DEBUG_RESERVED', 'FAULT_LOCKED')
 MODE_LABELS = {STANDBY: '零力矩待机', DAMPING: '整组阻尼', DEBUG: '逐台调试'}
 FSM_FRESH = .5
-LEG_GROUPS = {"Robot14-FSM3": (1, 2, 4)}
+LEG_GROUPS = {"Robot14-FSM3": (1, 2, 4), "Robot14-FSM4": (1, 2, 4, 5)}
 
 
 def member_mask(ids):
@@ -214,7 +220,9 @@ class Controller:
         self.events = []
         self.latched = False
         self.info = None
-        self.stop_detail = None
+        self.stop_detail = self.host_stop = self.rejection = None
+        self.stop_code = self.stop_source = self.kd = None
+        self.health = {}
         self.fsm = self.mode_request = None
         self.fsm_rx = self.health_rx = float('-inf')
         self.damping = False
@@ -243,6 +251,8 @@ class Controller:
         self.outbox.clear()
 
     def stop(self, reason):
+        if not self.host_stop and not self.stop_detail:
+            self.host_stop = reason
         self.clear_controls()
         self.latched = True
         self.send(STOP)
@@ -253,10 +263,10 @@ class Controller:
         if type(milli) is not int or not 0 <= milli <= 800 or milli % 50:
             raise ValueError('Kd 范围为 0.00–0.80，步长 0.05')
         if (not self.token or self.latched or self.owns or self.kd_request or
-                not self.fsm or self.fsm['members'] != member_mask(LEG_GROUPS['Robot14-FSM3']) or
+                not self.fsm or self.fsm['members'] not in {member_mask(group) for group in LEG_GROUPS.values()} or
                 self.fsm['state'] != 'ZERO_TORQUE' or self.fsm['pending'] or
                 now - min(self.kd_rx, self.fsm_rx, self.health_rx) > FSM_FRESH):
-            raise ValueError('请连接支持调节的三电机固件，在零力矩待机时设置 Kd')
+            raise ValueError('请连接支持调节的单腿固件，在零力矩待机时设置 Kd')
         seq = self.send(SET_KD, struct.pack('<H', milli))
         self.kd_request = (seq, milli, now)
 
@@ -356,14 +366,22 @@ class Controller:
             return
         elif kind == STOP_DEBUG:
             if len(data) == 10 and data[0] == 1:
-                self.stop_detail = stop_description(data)
-                self.events.append(('message', self.stop_detail))
+                self.stop_code, self.stop_source = data[1:3]
+                detail = stop_description(data)
+                if detail != self.stop_detail:
+                    self.stop_detail = detail
+                    self.events.append(('message', detail))
+            elif len(data) == 10 and data[0] == 2:
+                src = f' ID {data[2]}' if data[1] > 3 and data[2] else ''
+                self.rejection = '目标被拒绝' + src + ' · ' + diag.reject_text(data[1])
+                self.events.append(('message', self.rejection))
         elif kind == KD_REPORT:
             if len(data) != 2:
                 return
             milli, = struct.unpack('<H', data)
             if milli > 800 or milli % 50:
                 return
+            self.kd = milli
             self.kd_rx = now
             self.events.append(('kd', milli))
             if self.kd_request and milli == self.kd_request[1]:
@@ -413,6 +431,7 @@ class Controller:
                 if self.mode_request:
                     self.events.append(('mode_request', None))
                 self.clear_controls()
+            self.health = health
             self.health_rx = now
             self.events.append(('state', health))
         elif kind == ACK:
@@ -422,7 +441,7 @@ class Controller:
             if cmd == SET_KD:
                 if rejected and self.kd_request and stamp == self.kd_request[0]:
                     self.kd_request = None
-                    self.events.append(('message', '板端拒绝 Kd，请先回到零力矩待机并等待三台静止。'))
+                    self.events.append(('message', '板端拒绝 Kd，请先回到零力矩待机并等待全部电机静止。'))
                 return
             if cmd in (MODE, KEEP_DAMPING):
                 self.last_rx = now
@@ -511,10 +530,31 @@ class Action:
     args: tuple = ()
 
 
+def tx_summary(wire):
+    kind = wire[3]
+    data = wire[14:-2]
+    command = dict(op={ENABLE:'使能', SET:'目标', STOP:'锁存停机', DISABLE:'失能',
+                       MODE:'切换模式', SET_KD:'整组 Kd'}[kind],
+                   sequence=HEADER.unpack_from(wire)[4], time_ns=time.time_ns())
+    if kind in (ENABLE, DISABLE):
+        command['id'] = data[0]
+    elif kind == MODE:
+        command['mode'] = MODE_LABELS.get(data[0])
+    elif kind == SET_KD:
+        command['kd'] = struct.unpack('<H',data)[0]/1000
+    elif kind == SET:
+        mask = struct.unpack_from('<H',data)[0]
+        ids = [i+1 for i in range(14) if mask & (1 << i)]
+        command['targets'] = {mid:[v/1000 for v in struct.unpack_from('<5h',data,2+10*j)]
+                              for j,mid in enumerate(ids)}
+    return command
+
+
 class Worker:
     """One serial owner. UI never shares mutable model objects or calls serial."""
     def __init__(self, port, log_root, serial_factory=None, *, leg_ids=None):
         self.leg_ids = leg_ids
+        self.relay = None
         self.port = port
         self.log_root = Path(log_root)
         self.serial_factory = serial_factory
@@ -546,10 +586,13 @@ class Worker:
         confirmed = False
         closing = None
         needed_stop = False
+        journal = diag.Journal(None)
+        expected = member_mask(self.leg_ids) if self.leg_ids else 0
         try:
             folder = self.log_root / ('robot14-tuning-' + datetime.now().strftime('%Y%m%d_%H%M%S_%f'))
             folder.mkdir(parents=True)
             self.events.put(('folder', str(folder)))
+            journal = diag.Journal(folder)
             if self.serial_factory:
                 dev = self.serial_factory()
             else:
@@ -558,8 +601,16 @@ class Worker:
                 dev = serial.Serial(port=None, baudrate=115200, timeout=.005, write_timeout=.025)
                 dev.dtr = False
                 dev.rts = False
+                if sys.platform.startswith("linux"):
+                    dev.exclusive = True
                 dev.port = self.port
                 dev.open()  # No explicit DTR/RTS pulse, reset or programmer call.
+            if self.leg_ids == LEG_GROUPS['Robot14-FSM4'] and sys.platform.startswith('linux'):
+                try:
+                    from ros_fsm3.relay import Relay
+                    self.relay = Relay(folder, self.events)
+                except Exception as exc:
+                    self.events.put(('ros', 'ROS 2 共享未启动 · '+str(exc)))
             parser = Parser()
             with (folder/'nodes.csv').open('w', newline='', encoding='utf-8-sig') as output:
                 writer = csv.writer(output)
@@ -612,11 +663,22 @@ class Worker:
                             for frame in parser.feed(data, now): core.receive(frame, now)
                         if closing is None:
                             core.step(now)
+                        local = []
                         for wire in core.outbox:
                             commands.write(json.dumps({'host_monotonic':now, 'type':wire[3], 'wire_hex':wire.hex()})+'\n')
                             if dev.write(wire) != len(wire):
                                 raise OSError('串口未完整写入；连接中止')
+                            if self.relay and wire[3] in (ENABLE, SET, STOP, DISABLE, MODE, SET_KD):
+                                local.append(tx_summary(wire))
                         core.outbox.clear()
+                        fault = diag.describe(core, expected)
+                        change = journal.change(fault)
+                        if change:
+                            self.events.put(('fault', change))
+                            if journal.error:
+                                self.events.put(('ros','故障记录写入失败 · '+journal.error))
+                        if self.relay and core.token:
+                            self.relay.push(core, parser.bad, now, fault, change, local)
                         for kind, value in core.events:
                             self.events.put((kind, value))
                             if kind == 'info':
@@ -637,11 +699,19 @@ class Worker:
             if dev is not None and core.owns:
                 try: dev.write(packet(STOP))
                 except Exception: pass
+            fault = dict(summary='串口或协议异常 · '+str(exc), error=type(exc).__name__)
+            change = journal.change(fault)
+            if change:
+                self.events.put(('fault', change))
+            if self.relay:
+                self.relay.push(core, parser.bad, time.monotonic(), fault, change, [], str(exc))
             self.events.put(('error', str(exc)))
         finally:
             if dev is not None:
                 try: dev.close()
                 except Exception: pass
+            if self.relay:
+                self.relay.close()
             self.events.put(('closed', '全部停机已确认' if confirmed else
                              '连接已关闭；无本窗口受控电机' if not core.owns and not needed_stop and not core.latched else
                              '连接已关闭；物理停机未确认，请检查急停 / 供电，勿认为电机已停稳'))

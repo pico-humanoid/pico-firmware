@@ -1,6 +1,6 @@
-# PICO 开发控制台 · Ubuntu 24.04 x86_64 · 2026.12.17
+# PICO 开发控制台 · Ubuntu 24.04 x86_64 · 2026.12.23
 
-单腿三电机验证见 project/docs/desktop-workbench.md。工具链是否随包提供请查看 bundle.json。
+单腿三、四电机验证见 project/docs/desktop-workbench.md。工具链是否随包提供请查看 bundle.json。
 适用：Ubuntu 24.04桌面版、Intel/AMD x86_64。不是Windows ZIP、不是ARM64包，也不保证Ubuntu22.04的glibc兼容。
 
 包含最新原生开发控制台、日志查看器、位置/速度滑块、双机独立目标与波形、可设置时长、按型号限流、疑似受阻报警及联动停机。默认限流RS10P 5.3A、RS00 4.7A；散热、负载与高电流仍待单独实物验收。

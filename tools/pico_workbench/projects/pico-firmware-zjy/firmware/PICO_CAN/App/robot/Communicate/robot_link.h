@@ -43,8 +43,8 @@ typedef struct {
   uint8_t bytes[ROBOT_LINK_MAX_PACKET], uid[12], cursor, selected;
   uint16_t used, controlled;
   uint32_t seed, token, host_nonce, sequence, host_ms, partial_ms;
-  uint32_t bad_frames, rejected, next_node, next_selected, next_state;
-  uint8_t transport_detail;
+  uint32_t bad_frames, rejected, next_node, next_selected, next_state, next_fault;
+  uint8_t transport_detail, reject_detail;
   bool session, latched_reported;
 } RobotLink;
 void RobotLink_Init(RobotLink *l, const uint8_t uid[12], uint32_t seed);

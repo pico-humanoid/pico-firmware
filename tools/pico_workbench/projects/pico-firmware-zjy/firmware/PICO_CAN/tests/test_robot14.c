@@ -66,8 +66,8 @@ static void simulate_except(MotorNetwork *n, uint32_t now, uint8_t silent_id) {
   for (unsigned i = 0; i < count; i++) {
     CanFrame request = sent[i].frame, f;
     uint8_t id = (uint8_t)request.id;
-    if (n->fsm.required == ROBOT_LEG3_MASK)
-      assert(sent[i].bus == 2 && (id == 1 || id == 2 || id == 4));
+    if (Robot_IsSingleLeg(n->fsm.required))
+      assert(sent[i].bus == 2 && (n->fsm.required & (1U << (id - 1))));
     uint8_t type = (uint8_t)(request.id >> 24);
     if (type == 17) {
       uint16_t index =
@@ -180,13 +180,23 @@ static void negative(void) {
   busy = false;
   for (uint32_t t = 501; t < 750; t++)
     simulate(&n, t);
+  assert(n.stop_reason == MOTOR_STOP_WATCHDOG_READBACK && n.stop_motor == 1);
   assert(n.fault_latched && !enables); /* watchdog mismatch never enables */
   MotorNetwork_Init(&n, 0, 0x3fff);
   f = feedback(1, 0, 8, 1);
   MotorNetwork_OnFrame(&n, 3, &f);
   assert(!n.fault_latched); /* wrong bus ignored */
   MotorNetwork_OnFrame(&n, 2, &f);
+  assert(n.stop_reason == MOTOR_STOP_MOTOR_FAULT && n.stop_bits == 8);
   assert(n.fault_latched); /* magnetic encoder fault stops peers */
+  MotorNetwork_Init(&n, 0, ROBOT_LEG4_MASK);
+  f = response(5, 21, 2);
+  f.data[0] = 4;
+  MotorNetwork_OnFrame(&n, 2, &f);
+  f.data[0] = 0;
+  MotorNetwork_OnFrame(&n, 2, &f);
+  assert(n.fault_latched && n.stop_reason == MOTOR_STOP_MOTOR_FAULT);
+  assert(n.stop_motor == 5 && n.motors[4].fault_word == 4);
   MotorNetwork_Init(&n, 0, 0x3fff);
   n.motors[0].phase = MOTOR_ACTIVE;
   n.motors[0].feedback_seen = true;
@@ -434,8 +444,32 @@ static void leg_group(uint16_t members, uint8_t excluded, uint8_t missing) {
   assert(n.stop_pending == (1U << (missing - 1)));
 }
 
+static void poll_while_active(void) {
+  MotorNetwork n;
+  MotorNetwork_Init(&n, 0, ROBOT_LEG4_MASK);
+  for (uint32_t t = 0; t < 200; t++) simulate(&n, t);
+  assert(MotorNetwork_Enable(&n, 1, 200));
+  for (uint32_t t = 200; t < 1500; t++) {
+    if (n.motors[0].phase == MOTOR_ACTIVE && t % 20 == 0) {
+      RsCommand neutral = {0};
+      assert(MotorNetwork_SetCommand(&n, 1, &neutral, t));
+    }
+    simulate(&n, t);
+    if (t < 400) continue;
+    assert(!n.fault_latched && n.motors[0].phase == MOTOR_ACTIVE);
+    for (unsigned j = 1; j < 5; ++j) {
+      if (j == 2) continue;
+      assert(t - n.motors[j].position_ms < 100);
+      assert(t - n.motors[j].velocity_ms < 100);
+    }
+  }
+  motor_running[1] = false;
+}
+
 int main(void) {
+  poll_while_active();
   leg_group(0x000b, 5, 4);
+  leg_group(0x001b, 3, 5);
   host_batches();
   group_modes();
   bench_missing_stop();

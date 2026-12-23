@@ -111,6 +111,8 @@ class Desktop:
             'sync_position':('共同时间轴平滑轨迹',lambda:self.open_motor_enable('sync_position')),
             'fault':('反馈超时与联动停机',lambda:self.open_motor_enable('fault')),
             'board_fsm':('状态机单板验证',self.open_board_fsm),
+            'leg4':('单腿四电机状态机',lambda: self.open_robot14(leg=4)),
+            'ros_monitor':('ROS 2 通信窗口',self.open_ros_monitor),
             'leg3':('单腿三电机状态机',lambda: self.open_robot14(leg=3)),
             'motor_fsm7':('七电机实机状态机',self.open_motor_fsm7),
             'robot14':('Robot14 · 7 / 14 调参',self.open_robot14),
@@ -130,8 +132,8 @@ class Desktop:
             labs: [
                 ("单机调试", "motor", ("tuning", "speed", "position")),
                 ("双机联调", "link", ("dual_tuning", "dual_speed", "dual_position", "sync_position")),
-                ("保护验证", "shield", ("fault", "board_fsm", "leg3", "motor_fsm7", "robot14")),
-                ("上位机联调", "wave", ("pid_sim", "mcu_sim", "uart279", "rc_bench")),
+                ("保护验证", "shield", ("fault", "board_fsm", "leg3", "leg4", "motor_fsm7", "robot14")),
+                ("上位机联调", "wave", ("pid_sim", "mcu_sim", "uart279", "rc_bench") + (() if tools.WINDOWS else ("ros_monitor",))),
             ],
             utilities: [
                 ("日志与记录", "wave", ("logs", "records", "board")),
@@ -291,6 +293,11 @@ class Desktop:
         self.path_label.set("CH5 遥控台架  /  无电机    ·    PA0 输入    ·    115200 baud    ·    RC_TEST")
         self.status.set("已选择无电机台架。编译和烧录后，点击「采集开发板日志」查看 RC_TEST 串口数据。")
 
+    def open_ros_monitor(self):
+        from ros_fsm3.launch import start_monitor
+        prefix = '/pico/fsm3' if self.mode_id() == 'Robot14-FSM3' else '/pico/fsm4'
+        start_monitor(self.root, prefix)
+
     def open_robot14(self, leg=None):
         panel = getattr(self, "robot14_panel", None)
         if panel is not None and not panel.closed:
@@ -301,7 +308,7 @@ class Desktop:
             return
         from robot14_tuning import Robot14Panel
         selected = self.mode_id()
-        if leg == 3:
+        if leg in (3, 4):
             selected = f"Robot14-FSM{leg}"
         elif selected not in ("Robot14-FSM7", "Robot14-FSM14"):
             selected = "Robot14-FSM7"
@@ -457,7 +464,7 @@ class Desktop:
             self.tip.set('已打开板端PID模拟电机实验；可勾选“显示 ROS 2 通信窗口”。')
         except (ImportError,OSError) as error:
             self.tip.set('当前控制台尚未加载ROS 2；正在用集成启动器打开实验。')
-            launcher=tools.ROOT/'ui/pid_sim/start.sh'
+            launcher=tools.ROOT/'ui'/'pid_sim/start.sh'
             log_dir=tools.ROOT/'logs';log_dir.mkdir(exist_ok=True)
             with (log_dir/'pid_sim_start.log').open('a') as output:
                 tools.spawn(['/bin/bash',str(launcher)],stdout=output,stderr=subprocess.STDOUT,env=tools.environment())
@@ -489,7 +496,7 @@ class Desktop:
             if kind == "board" and self.mode_id() == "MotorFsm7":
                 return self.open_motor_fsm7()
             if kind == "board" and self.profile()["cmake_options"].get("PICO_APP") == "Robot14":
-                return self.open_robot14(leg=3 if self.mode_id() == "Robot14-FSM3" else None)
+                return self.open_robot14(leg={"Robot14-FSM3": 3, "Robot14-FSM4": 4}.get(self.mode_id()))
             if kind == "board" and self.mode_id() == "Uart279":
                 kind = "uart279"
             if kind == "board" and self.mode_id() == "McuSim":
@@ -564,7 +571,7 @@ class Desktop:
         active = [j for j in jobs if j.status == "running"]
         if self.exporting():active=[True]
         self.mode.configure(state="disabled" if active else "readonly")
-        for key in ('build','flash','package','tuning','speed','dual_speed','fault','position','dual_position','board_fsm','leg3','motor_fsm7','robot14','rc_bench'):
+        for key in ('build','flash','package','tuning','speed','dual_speed','fault','position','dual_position','board_fsm','leg3','leg4','motor_fsm7','robot14','rc_bench'):
             self.action_buttons[key].configure(state="disabled" if active else "normal")
         self.root.after(500, self.poll)
 

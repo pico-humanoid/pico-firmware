@@ -35,7 +35,7 @@ class IntegrationTests(unittest.TestCase):
             self.assertIn(mode, path.name)
         self.assertNotEqual(root, tools.project_dir('BoardFsm'))
         self.assertNotEqual(root, tools.project_dir('MotorFsm7'))
-        self.assertEqual(len(outputs), 4)
+        self.assertEqual(len(outputs), 5)
 
     def test_no_board_led_in_any_console_firmware(self):
         for project in {tools.project_dir(mode) for mode in ('Loopback', 'BoardFsm', 'RcBench')}:
@@ -143,6 +143,27 @@ class IntegrationTests(unittest.TestCase):
             self.assertIn('0.30', p.kd_status.get())
             self.assertTrue(p.kd_apply.instate(['disabled']))
             p.destroy()
+        finally:
+            root.destroy()
+
+    def test_four_motor_routing(self):
+        root = tk.Tk()
+        root.withdraw()
+        try:
+            with patch('native.ports', return_value=[]), patch('robot14_tuning.ports',return_value=[]):
+                app = native.Desktop(root)
+                app.action_buttons['leg4'].invoke()
+                panel = app.robot14_panel
+                self.assertEqual(panel.mask, 0x1b)
+                self.assertEqual(app.mode_id(), 'Robot14-FSM4')
+                self.assertEqual(panel.motor_combo['values'], ('1','2','4','5'))
+                self.assertEqual(panel.table.get_children(), ('1','2','4','5'))
+                self.assertTrue(panel.kd_apply.instate(['disabled']))
+                with patch('robot14_tuning.subprocess.Popen') as start:
+                    start.return_value.poll.return_value = 0
+                    panel.launch_ros('sim')
+                    self.assertEqual(start.call_args.args[0][-3:], ['sim','--group','4'])
+                panel.close()
         finally:
             root.destroy()
 

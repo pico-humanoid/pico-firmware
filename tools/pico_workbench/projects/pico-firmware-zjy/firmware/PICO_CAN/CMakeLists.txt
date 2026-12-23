@@ -92,7 +92,7 @@ if(PICO_APP STREQUAL "RcBench")
 elseif(PICO_APP STREQUAL "Robot14")
     include(App/robot/robot14.cmake)
 else()
-    message(FATAL_ERROR "Use RcBench, Robot14-FSM3, Robot14-FSM7 or Robot14-FSM14 presets")
+    message(FATAL_ERROR "Use RcBench, Robot14-FSM3, Robot14-FSM4, Robot14-FSM7 or Robot14-FSM14 presets")
 endif()
 target_compile_options(${CMAKE_PROJECT_NAME} PRIVATE -Wall -Wextra -Werror)
 add_custom_command(TARGET ${CMAKE_PROJECT_NAME} POST_BUILD

@@ -23,7 +23,7 @@ def main():
    for name in ('cmake','ninja','openocd'):run([relocated/'tools/bin'/name,'--version'])
    if 'NotoSansCJK' not in run(['fc-match','-f','%{file}','Noto Sans CJK SC']).stdout:raise RuntimeError('Bundled Chinese font not usable')
    built={}
-   for profile in ('RS10P-Tuning','RS00-Tuning','Motors-Tuning','McuSim','Uart279','BoardFsm','RcBench','Robot14-FSM3','Robot14-FSM7','Robot14-FSM14'):
+   for profile in ('RS10P-Tuning','RS00-Tuning','Motors-Tuning','McuSim','Uart279','BoardFsm','RcBench','Robot14-FSM3','Robot14-FSM4','Robot14-FSM7','Robot14-FSM14'):
     log=run([relocated/'PICOCLI','build',profile]);built[profile]='PASS';print(profile,'frozen CLI ARM build PASS',flush=True)
    export_file=Path(temp)/'PICO 再次迁移.tar.gz'
    run([relocated/'PICOCLI','export',export_file])

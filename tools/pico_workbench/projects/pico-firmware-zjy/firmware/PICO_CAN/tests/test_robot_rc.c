@@ -40,5 +40,6 @@ static void test_group(uint16_t members) {
 int main(void) {
   test_group(0x007f);
   test_group(0x000b);
+  test_group(0x001b);
   puts("CH5 debounce, startup-low interlock, and signal-loss latch OK");
 }

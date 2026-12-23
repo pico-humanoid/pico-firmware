@@ -1,0 +1,13 @@
+{"summary": "ROS 2 锁存停机 · 已锁存，未收到板端停机码", "stop_code": null, "source": null, "fsm_fault": 0, "missing": [], "motors": [], "latched": true, "stop_pending": 0, "board_ms": 118103, "active": true, "time": "2026-12-23T16:24:31.469"}
+{"summary": "收到停机请求（停机码 8） · ROS 2 锁存停机", "stop_code": 8, "source": 0, "fsm_fault": 0, "missing": [], "motors": [], "latched": true, "stop_pending": 0, "board_ms": 118103, "active": true, "time": "2026-12-23T16:24:31.477"}
+{"summary": "ROS 2 锁存停机 · 已锁存，未收到板端停机码", "stop_code": null, "source": null, "fsm_fault": 0, "missing": [], "motors": [], "latched": true, "stop_pending": 0, "board_ms": 251793, "active": true, "time": "2026-12-23T16:29:42.583"}
+{"summary": "收到停机请求（停机码 8） · ROS 2 锁存停机", "stop_code": 8, "source": 0, "fsm_fault": 0, "missing": [], "motors": [], "latched": true, "stop_pending": 0, "board_ms": 251793, "active": true, "time": "2026-12-23T16:29:42.593"}
+{"summary": "等待全部电机有效反馈，检查 CAN2、状态机和故障 · 已锁存，未收到板端停机码", "stop_code": null, "source": null, "fsm_fault": 0, "missing": [], "motors": [], "latched": true, "stop_pending": 0, "board_ms": 11795, "active": true, "time": "2026-12-23T16:30:15.891"}
+{"summary": "收到停机请求（停机码 8） · 等待全部电机有效反馈，检查 CAN2、状态机和故障", "stop_code": 8, "source": 0, "fsm_fault": 0, "missing": [], "motors": [], "latched": true, "stop_pending": 0, "board_ms": 11795, "active": true, "time": "2026-12-23T16:30:15.901"}
+{"summary": "ROS 2 续约超时 · 已锁存，未收到板端停机码", "stop_code": null, "source": null, "fsm_fault": 0, "missing": [], "motors": [], "latched": true, "stop_pending": 0, "board_ms": 12465, "active": true, "time": "2026-12-23T16:32:15.759"}
+{"summary": "收到停机请求（停机码 8） · ROS 2 续约超时", "stop_code": 8, "source": 0, "fsm_fault": 0, "missing": [], "motors": [], "latched": true, "stop_pending": 0, "board_ms": 12465, "active": true, "time": "2026-12-23T16:32:15.775"}
+{"summary": "串口或协议异常 · write failed: [Errno 19] No such device", "error": "SerialException", "active": true, "time": "2026-12-23T16:51:36.235"}
+{"summary": "串口或协议异常 · write failed: [Errno 19] No such device", "error": "SerialException", "active": true, "time": "2026-12-23T17:01:48.344"}
+{"summary": "串口或协议异常 · write failed: [Errno 19] No such device", "error": "SerialException", "active": true, "time": "2026-12-23T17:02:24.046"}
+{"summary": "ROS 2 锁存停机 · 已锁存，未收到板端停机码", "stop_code": null, "source": null, "fsm_fault": 0, "missing": [], "motors": [], "latched": true, "stop_pending": 0, "board_ms": 449330, "active": true, "time": "2026-12-23T17:10:01.154"}
+{"summary": "收到停机请求（停机码 8） · ROS 2 锁存停机", "stop_code": 8, "source": 0, "fsm_fault": 0, "missing": [], "motors": [], "latched": true, "stop_pending": 0, "board_ms": 449330, "active": true, "time": "2026-12-23T17:10:01.174"}

@@ -37,7 +37,9 @@ class Robot14Panel:
         self.leg = preset if preset in LEG_GROUPS else None
         self.ids = LEG_GROUPS.get(preset, tuple(range(1, 15)))
         self.mask = member_mask(self.ids)
-        self.window.title(f'PICO · 单腿三电机状态机' if self.leg else 'PICO · Robot14 整机可视化调参 · 预设只选择编译目标')
+        self.group = {3: '三', 4: '四'}.get(len(self.ids), '')
+        rs10 = '、'.join(str(i) for i in self.ids if topology(i)[1] == 'RS10P')
+        self.window.title(f'PICO · 单腿{self.group}电机状态机' if self.leg else 'PICO · Robot14 整机可视化调参 · 预设只选择编译目标')
         width = min(1420, self.window.winfo_screenwidth() - 40)
         height = min(1110, self.window.winfo_screenheight() - 85)
         self.window.geometry(f"{width}x{height}")
@@ -58,6 +60,7 @@ class Robot14Panel:
         self.fsm = self.requested_mode = None
         self.fsm_received = 0
         self.last_error = None
+        self.fault_detail = None
         self.folder = None
         self.history = {i: deque(maxlen=800) for i in self.ids}
         self.events = queue.Queue()
@@ -68,12 +71,12 @@ class Robot14Panel:
         self.resetting = False
         import lab_style as lab
         if self.leg:
-            lab.header(self.window, f"单腿三电机 · 状态机与调参", f"实机  /  CAN2  ·  {preset}")
+            lab.header(self.window, f"单腿{self.group}电机 · 状态机与调参", f"实机  /  CAN2  ·  {preset}")
         else:
             lab.header(self.window, "Robot14 · 整机监视 / MIT 阻抗调参", "实机  /  7 · 14 电机")
         f = ttk.Frame(self.window, padding=(14, 6))
         f.pack(fill='both', expand=True)
-        ttk.Label(f, text=f'CAN2　RS00 · 1、2　RS10P · 4　｜　PA0 / CH5　B 先置 0 档自动接管，1 档使能三台阻尼，2 档调试预留' if self.leg else 'CAN2：RS00 1–3 / RS10P 4–7　 CAN3：RS00 8–10 / RS10P 11–14　'
+        ttk.Label(f, text=f'CAN2　RS00 · 1、2　RS10P · {rs10}　｜　PA0 / CH5　B 先置 0 档自动接管，1 档使能{self.group}台阻尼，2 档调试预留' if self.leg else 'CAN2：RS00 1–3 / RS10P 4–7　 CAN3：RS00 8–10 / RS10P 11–14　'
                   'CAN1：BMS + 电源板（双设备共享总线）', style='Info.Lab.TLabel', wraplength=1060).pack(fill='x', pady=(0,3))
         bar = ttk.Frame(f)
         bar.pack(fill='x', pady=4)
@@ -82,6 +85,15 @@ class Robot14Panel:
             self.flash_button = ttk.Button(bar, text='烧录固件', command=self.flash)
             self.build_button.pack(side='left')
             self.flash_button.pack(side='left', padx=6)
+            if sys.platform.startswith('linux'):
+                ros = ttk.Menubutton(bar, text='ROS 2 联调')
+                menu = tk.Menu(ros, tearoff=False)
+                for name, key in [('协议模拟', 'sim'), ('实机只读', 'read'), ('实机控制', 'control')]:
+                    menu.add_command(label=name, command=lambda mode=key: self.launch_ros(mode))
+                menu.add_separator()
+                menu.add_command(label='ROS 2 通信窗口', command=self.open_ros_monitor)
+                ros.configure(menu=menu)
+                ros.pack(side='left', padx=(0, 5))
         self.port = ttk.Combobox(bar, state='readonly', width=15)
         self.port.pack(side='left', expand=True, fill='x')
         self.refresh_button = ttk.Button(bar, style="Robot14.TButton", text='刷新串口', command=self.refresh)
@@ -100,6 +112,12 @@ class Robot14Panel:
             self.preset.pack(side='right')
         self.reset_button = ttk.Button(bar, style="Robot14.TButton", text='复位并清锁存', command=self.reset_mcu)
         self.reset_button.pack(side='right', padx=6)
+        self.ros_text = tk.StringVar(value='连接时自动发布 ROS 2 反馈')
+        if self.leg == 'Robot14-FSM4' and sys.platform.startswith('linux'):
+            line = ttk.Frame(f)
+            line.pack(fill='x')
+            ttk.Label(line,textvariable=self.ros_text,style='Meta.Lab.TLabel').pack(side='left')
+            ttk.Button(line,text='ROS 2 通信窗口',command=self.open_ros_monitor).pack(side='right')
         self.status = tk.StringVar(value='先编译固件，再烧录固件。已烧录可直接连接。' if self.leg else '未连接；请先手动烧录本次 Robot14 固件。连接不使能、不复位、不烧录。')
         ttk.Label(f, textvariable=self.status, style='Heading.Lab.TLabel', wraplength=1060).pack(anchor='w', pady=5)
         bar = ttk.Frame(f)
@@ -114,10 +132,10 @@ class Robot14Panel:
         ttk.Label(bar, textvariable=self.fsm_text, wraplength=650).pack(side='left', padx=8)
         self.kd_milli = None
         self.kd_received = 0
-        if self.leg == 'Robot14-FSM3':
+        if self.leg:
             kd_bar = ttk.Frame(f)
             kd_bar.pack(fill='x', pady=(3, 0))
-            ttk.Label(kd_bar, text='三台共用 Kd  ·  N·m/(rad/s)').pack(side='left')
+            ttk.Label(kd_bar, text=f'{self.group}台共用 Kd  ·  N·m/(rad/s)').pack(side='left')
             self.kd_slider = tk.Scale(kd_bar, orient='horizontal', from_=0, to=.80,
                                       resolution=.05, digits=3, showvalue=True, highlightthickness=0,
                                       bg='white', fg='#1c4578', troughcolor='#dbe8fa',
@@ -163,7 +181,7 @@ class Robot14Panel:
         ttk.Label(bar, text='逐台使能时长（1–60秒）').pack(side='left', padx=(10, 3))
         ttk.Spinbox(bar, from_=1, to=60, textvariable=self.duration, width=5).pack(side='left')
         self.operator = None
-        if self.leg != 'Robot14-FSM3':
+        if not self.leg:
             self.operator = tk.BooleanVar(value=False)
             ttk.Checkbutton(bar, text='已确认固定 / 支撑、空载与硬件急停；零力矩不保持重力负载',
                             variable=self.operator).pack(side='left', padx=10)
@@ -246,7 +264,45 @@ class Robot14Panel:
         self.output.see('end')
         self.output.configure(state='disabled')
 
+    def open_ros_monitor(self):
+        from ros_fsm3.launch import start_monitor
+        source = 'sim' if self.ros_running() and self._ros_mode == 'sim' else 'fsm'
+        start_monitor(self.window, f'/pico/{source}{len(self.ids)}')
+
+    def ros_running(self):
+        proc = getattr(self, '_ros_proc', None)
+        return proc is not None and proc.poll() is None
+
+    def launch_ros(self, mode):
+        if self.ros_running() or self.busy() or self.building or self.resetting:
+            self.log('请先断开现有连接，关闭 ROS 2 窗口或等待操作完成。')
+            return
+        script = Path(__file__).resolve().parent / 'ros_fsm3' / 'start.sh'
+        args = ['bash', str(script), mode, '--group', str(len(self.ids))]
+        if mode != 'sim':
+            if not 0 <= self.port.current() < len(self.ports):
+                self.log('请先刷新并选择开发板串口。')
+                return
+            args.extend(['--port', self.ports[self.port.current()]['device']])
+        LOGS.mkdir(parents=True, exist_ok=True)
+        path = LOGS / 'ros_fsm3.log'
+        with path.open('a', encoding='utf-8') as output:
+            self._ros_proc = subprocess.Popen(args, stdout=output, stderr=output)
+        self._ros_mode = mode
+        self.log('已启动独立 ROS 2 窗口，结束时请在该窗口关闭连接。')
+        def watch():
+            if self.ros_running():
+                self.window.after(500, watch)
+            elif self._ros_proc.returncode:
+                self.log('ROS 2 异常退出，检查串口和停机状态。' + path.read_text(errors='replace')[-360:])
+            else:
+                self.log('ROS 2 连接已关闭。')
+        watch()
+
     def connect(self):
+        if self.ros_running():
+            self.log("请先关闭 ROS 2 联调窗口。")
+            return
         if self.busy() or self.building or self.resetting: return
         if not 0 <= self.port.current() < len(self.ports): return
         self.kd_milli = None
@@ -262,6 +318,8 @@ class Robot14Panel:
             self.operator.set(False)
         self.connected = False
         self.folder = None
+        self.fault_detail = None
+        self.ros_text.set('正在启动 ROS 2 共享反馈…')
         self.worker = Worker(self.ports[self.port.current()]['device'], LOGS, leg_ids=self.ids if self.leg else None)
         self.worker.start()
         self.status.set('连接中：验证 Robot14 版本与保护签名；未发使能命令。')
@@ -285,7 +343,7 @@ class Robot14Panel:
                 return
             ids = '、'.join(str(i) for i in self.ids if self.fsm['members'] & (1 << (i-1)))
             kd_text = ''
-            if self.leg == 'Robot14-FSM3' and self.kd_milli is not None:
+            if self.leg and self.kd_milli is not None:
                 if time.monotonic() - self.kd_received > FSM_FRESH:
                     self.status.set('Kd 回读过期，请等待板端更新。')
                     return
@@ -388,6 +446,9 @@ class Robot14Panel:
             self.status.set('已请求全部锁存停机；以板端 stop_pending 与实际停稳为准。')
 
     def reset_mcu(self):
+        if self.ros_running():
+            self.log("请先关闭 ROS 2 联调窗口。")
+            return
         """Explicit SWD reset; clears the latched stop. Never reflashes."""
         if self.building or self.resetting:
             return
@@ -425,6 +486,9 @@ class Robot14Panel:
         threading.Thread(target=run, daemon=True, name='Robot14Reset').start()
 
     def flash(self):
+        if self.ros_running():
+            self.log("请先关闭 ROS 2 联调窗口。")
+            return
         if not self.leg or self.busy() or self.building or self.resetting:
             return
         if messagebox.askyesno("烧录固件", f"将写入 {self.leg} 并复位开发板。\n"
@@ -433,6 +497,9 @@ class Robot14Panel:
             self.build("flash")
 
     def build(self, kind="build"):
+        if self.ros_running():
+            self.log("请先关闭 ROS 2 联调窗口。")
+            return
         if self.busy() or self.building: return
         preset = self.preset.get()
         if self.resetting: return
@@ -533,10 +600,18 @@ class Robot14Panel:
         c.create_text(72, height-2, text='最近20秒 · 无效区间断线；IDLE累计位置 ≠ ACTIVE有限范围反馈；不是连续多圈角度', anchor='sw', fill='#789')
 
     def event(self, kind, value):
-        if kind=='info':
+        if kind=='ros':
+            if self.worker and self.worker.thread.is_alive():
+                self.ros_text.set(value)
+            self.log(value)
+        elif kind=='fault':
+            self.fault_detail = value['summary'] if value['active'] else None
+            self.log(value['time'] + '  ' + value['summary'])
+            self.status.set(value['summary'])
+        elif kind=='info':
             self.connected = True
             self.status.set(f"Robot14 验证通过 · UID {value['uid']} · 160MHz · 已连接，等待操作。")
-        elif kind=='kd' and self.leg == 'Robot14-FSM3':
+        elif kind=='kd' and self.leg:
             if self.kd_milli is None:
                 self.kd_slider.set(value/1000)
             self.kd_milli, self.kd_received = value, time.monotonic()
@@ -572,6 +647,9 @@ class Robot14Panel:
                     missing = '、'.join(str(i) for i in self.ids if not self.fsm['acks'] & (1 << (i - 1)))
                     bus = 'CAN2 发生 Bus-Off' if value['can'][1][2] else '请检查 CAN2 和供电'
                     self.status.set(f"自检超时，ID {missing} 未通过自检。{bus}。已锁存，待停机确认 0x{value['stop_pending']:04X}。")
+            if self.fault_detail:
+                pending = f" · 待停机确认 0x{value['stop_pending']:04X}" if self.latched else ''
+                self.status.set(self.fault_detail+pending)
             bms = f"{value['bms_mv']/1000:.2f} V" if value['bms_valid']&1 else '无有效电压'
             power = f"{value['power_mv']/1000:.2f} V" if value['power_valid']&2 else '无有效电压'
             lines = [f'BMS：{bms}，有效掩码 0x{value["bms_valid"]:X}', f'电源板电池侧：{power}，有效掩码 0x{value["power_valid"]:X}',
@@ -585,10 +663,12 @@ class Robot14Panel:
             self.folder = Path(value)
             self.log_path.set(value)
         elif kind=='closed':
+            self.ros_text.set('ROS 2 共享反馈已断开')
             self.fsm = self.requested_mode = None
             self.fsm_text.set('等待板端状态')
             self.connected = False
-            self.status.set(('连接已关闭；错误：'+self.last_error) if self.last_error else value)
+            self.status.set(('连接已关闭；错误：'+self.last_error) if self.last_error else
+                            (value+' · '+self.fault_detail if self.fault_detail else value))
             self.log(value)
         elif kind=='build_done': self.building = False
         elif kind=='reset_done':
@@ -661,7 +741,7 @@ class Robot14Panel:
                  and abs(self.nodes[i]['v']) <= .1]
         if self.leg and tuple(ready) != self.ids:
             ready = []
-        if self.leg == 'Robot14-FSM3':
+        if self.leg:
             reported = self.kd_milli is not None and now - self.kd_received <= FSM_FRESH
             standby = can_control and self.fsm['state'] == 'ZERO_TORQUE'
             editable = standby and ready and reported
@@ -675,7 +755,7 @@ class Robot14Panel:
                 if not standby:
                     hint += '回到零力矩待机后可调'
                 elif not ready:
-                    hint += '等待三台静止并处于 IDLE'
+                    hint += f'等待{self.group}台静止并处于 IDLE'
                 elif round(self.kd_slider.get()*1000) != self.kd_milli:
                     hint += '滑块值未应用'
                 else:
@@ -695,6 +775,9 @@ class Robot14Panel:
         self.timer = self.window.after(40, self.poll)
 
     def close(self):
+        if self.ros_running():
+            self.log("请先关闭 ROS 2 联调窗口。")
+            return
         if self.build_job is not None and self.build_job.kind == "flash":
             messagebox.showinfo("正在烧录", "请等待写入和校验完成。", parent=self.window)
             return

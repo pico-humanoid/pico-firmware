@@ -28,6 +28,14 @@
       }
     },
     {
+      "name": "Robot14-FSM4",
+      "inherits": "base",
+      "cacheVariables": {
+        "PICO_APP": "Robot14",
+        "PICO_ROBOT_MEMBER_MASK": "0x001B"
+      }
+    },
+    {
       "name": "Robot14-FSM7",
       "inherits": "base",
       "cacheVariables": {
@@ -52,6 +60,10 @@
     {
       "name": "Robot14-FSM3",
       "configurePreset": "Robot14-FSM3"
+    },
+    {
+      "name": "Robot14-FSM4",
+      "configurePreset": "Robot14-FSM4"
     },
     {
       "name": "Robot14-FSM7",

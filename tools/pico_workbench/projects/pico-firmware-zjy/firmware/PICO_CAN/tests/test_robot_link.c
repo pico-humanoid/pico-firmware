@@ -216,6 +216,16 @@ static void lease_batch_tests(void) {
   RobotLink_Step(&link, &network, &h, clock_ms, capture, NULL);
   assert(answer[3] == R14_DEBUG && answer[15] == MOTOR_STOP_TRANSPORT &&
          answer[22] == R14_RX_STALE);
+  hello(46);
+  RobotLink_Step(&link, &network, &h, clock_ms, capture, NULL);
+  assert(answer[3] == R14_DEBUG && answer[22] == R14_RX_STALE);
+  unsigned prev = answers;
+  RobotLink_Step(&link, &network, &h, clock_ms + 1, capture, NULL);
+  assert(answers == prev);
+  clock_ms += 1000;
+  link.next_node = link.next_selected = link.next_state = clock_ms + 100;
+  RobotLink_Step(&link, &network, &h, clock_ms, capture, NULL);
+  assert(answers == prev + 1 && answer[3] == R14_DEBUG && answer[22] == R14_RX_STALE);
 }
 static void disable_tests(void) {
   init();
@@ -347,14 +357,15 @@ static void fuzz(void) {
   hello(22);
   assert(!network.fault_latched);
 }
-static void test_group_kd(void) {
+static void test_group_kd(uint16_t members) {
   init();
-  MotorNetwork_Init(&network, 0, ROBOT_LEG3_MASK);
+  MotorNetwork_Init(&network, 0, members);
   hello(66);
   uint8_t data[2] = {0};
   command(R14_SET_KD, data, 2);
   assert(answer[15] == 1 && network.damping_kd_milli == 600);
   idle(1); idle(2); idle(4);
+  if (members == ROBOT_LEG4_MASK) idle(5);
   MotorNetwork_CheckSafety(&network, clock_ms);
   for (unsigned kd = 0; kd <= 800; kd += 50) {
     w16(data, kd);
@@ -379,7 +390,7 @@ static void leg_telemetry(uint16_t members, unsigned count) {
   hello(7);
   link.next_state = link.next_selected = 1000;
   RobotLinkHealth h = {0};
-  const uint8_t ids[] = {1, 2, 4};
+  const uint8_t ids[] = {1, 2, 4, 5};
   for (unsigned i = 0; i < 12; ++i) {
     answer_size = 0;
     RobotLink_Step(&link, &network, &h, clock_ms, capture, NULL);
@@ -399,7 +410,9 @@ int main(int argc, char **argv) {
   lease_batch_tests();
   disable_tests();
   telemetry_tests(false);
-  test_group_kd();
+  test_group_kd(ROBOT_LEG3_MASK);
+  test_group_kd(ROBOT_LEG4_MASK);
+  leg_telemetry(0x001b, 4);
   leg_telemetry(0x000b, 3);
   fuzz();
   puts("Robot14 binary session/batch/leases/disable/telemetry/fuzz passed");
