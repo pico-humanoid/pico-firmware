@@ -92,6 +92,13 @@ jobs:
           pattern: PICO-*
           merge-multiple: true
           path: release-assets
+      - name: Package experiment report and sanitized samples
+        run: |
+          name=PICO-FSM4-Experiment-20261223.zip
+          zip -q -r "release-assets/$name" docs/fsm4-experiment.md docs/desktop-workbench.md logs/2026-12-23 tools/pico_workbench/ui/ros_fsm3/README.md
+          cd release-assets
+          sha256sum "$name" > "$name.sha256"
+          sha256sum -c ./*.sha256
       - name: Publish verified Windows and Ubuntu packages
         env:
           GH_TOKEN: ${{ github.token }}
