@@ -8,6 +8,8 @@ static uint32_t clock_ms = 100, sequence;
 static uint8_t wire[ROBOT_LINK_MAX_PACKET], answer[ROBOT_LINK_MAX_PACKET];
 static uint16_t answer_size;
 static unsigned answers;
+static uint16_t last_kd;
+static unsigned rate_reports, dual_reports, activity_reports;
 static void w16(uint8_t *p, uint16_t v) {
   p[0] = (uint8_t)v;
   p[1] = (uint8_t)(v >> 8);
@@ -21,7 +23,32 @@ static uint32_t r32(const uint8_t *p) {
          ((uint32_t)p[3] << 24);
 }
 static bool capture(void *ctx, const uint8_t *p, uint16_t size) {
-  if (ctx && p[3] == R14_FSM) {
+  if (p[3] == R14_CAN_ACTIVITY) {
+    assert(size == 46 && p[4] == 30 && !p[5] && r32(p + 6) == clock_ms);
+    activity_reports++;
+  }
+  if (p[3] == R14_DUAL_RATE) {
+    assert(size == 168 && p[4] == 152 && !p[5] && r32(p + 6) == clock_ms);
+    for (unsigned b = 0; b < 2; ++b) {
+      const uint8_t *data = p + 14 + b * 76;
+      assert((data[0] | ((unsigned)data[1] << 8)) == 300);
+      assert(r32(data + 44) == network.rates[b].sent[6]);
+      assert(r32(data + 72) == network.motors[7 * b + 6].rx_count);
+    }
+    dual_reports++;
+  }
+  if (p[3] == R14_RATE) {
+    assert(size == 92 && p[4] == 76 && !p[5]);
+    assert((p[14] | ((unsigned)p[15] << 8)) == 300);
+    assert(r32(p + 14 + 44) == network.rates[0].sent[6]);
+    assert(r32(p + 14 + 72) == network.motors[6].rx_count);
+    rate_reports++;
+  }
+  if (p[3] == R14_KD) {
+    assert(size == 18 && p[4] == 2 && !p[5]);
+    last_kd = p[14] | ((uint16_t)p[15] << 8);
+  }
+  if (ctx && (p[3] == R14_FSM || p[3] == R14_KD || p[3] == R14_CAN_ACTIVITY || p[3] == R14_DUAL_RATE)) {
     for (unsigned i = 0; i < size; i++) printf("%02x", p[i]);
     puts("");
   }
@@ -214,7 +241,7 @@ static void disable_tests(void) {
   uint8_t id = 1;
   command(R14_DISABLE, &id, 1);
   assert(network.motors[0].phase == MOTOR_STOP_WAIT);
-  assert(network.stop_generation == 1 && !network.fault_latched);
+  assert(network.abort_pending && !network.fault_latched);
   CanFrame f = feedback(1, 0, clock_ms);
   MotorNetwork_OnFrame(&network, 2, &f);
   assert(network.motors[0].phase == MOTOR_STOP_WAIT);
@@ -242,6 +269,33 @@ static void disable_tests(void) {
   MotorNetwork_CheckSafety(&network, clock_ms);
   assert(network.fault_latched);
 }
+static void damping_kd_protocol(void) {
+  init();
+  hello(777);
+  uint8_t data[2];
+  w16(data, 350);
+  feed(make(R14_SET_KD, data, 2, link.token + 1, 1));
+  assert(answer[15] && network.damping_kd_milli == 600);
+  command(R14_SET_KD, data, 1);
+  assert(answer[15] && network.damping_kd_milli == 600);
+  link.controlled = 1;
+  command(R14_SET_KD, data, 2);
+  assert(answer[15] && network.damping_kd_milli == 600);
+  link.controlled = 0;
+  network.rc_owns_modes = true;
+  link.next_state = clock_ms + 200;
+  command(R14_SET_KD, data, 2);
+  assert(answer[3] == R14_ACK && answer[14] == R14_SET_KD && !answer[15]);
+  assert(r32(answer + 6) == sequence && network.damping_kd_milli == 350);
+  assert(!network.mode_lease_ms && !link.controlled && network.rc_owns_modes);
+  RobotLinkHealth h = {0};
+  RobotLink_Step(&link, &network, &h, clock_ms, capture, NULL);
+  assert(last_kd == 350 && link.next_state == clock_ms + 200);
+  w16(data, 351);
+  command(R14_SET_KD, data, 2);
+  assert(answer[15] && network.damping_kd_milli == 350 && !network.fault_latched);
+}
+
 static void telemetry_tests(bool dump) {
   init();
   hello(777);
@@ -270,7 +324,10 @@ static void telemetry_tests(bool dump) {
   link.next_node = 1000;
   link.next_selected = 1000;
   network.rc_owns_modes = true; /* Bit 1 alone must never imply a confirmed stop. */
+  h.activity = (CanActivityReport){123456, 3456, 7890, 2, 3, 258, 382, 22, 11, 5, 2};
+  activity_reports = 0;
   RobotLink_Step(&link, &network, &h, clock_ms, capture, dump ? &h : NULL);
+  assert(activity_reports == 1);
   assert(answer[3] == R14_STATE && answer_size == 111);
   if (dump) {
     for (unsigned i = 0; i < answer_size; i++)
@@ -340,6 +397,86 @@ static void damping_handover(void) {
   assert(network.fault_latched && network.stop_reason == MOTOR_STOP_TRANSPORT);
 }
 
+static void observer_sessions(void) {
+  for (RobotModeSource source = MODE_LOCAL; source <= MODE_RC; ++source) {
+    init();
+    hello(501);
+    network.rc_owns_modes = source == MODE_RC;
+    assert(MotorNetwork_RequestMode(&network, BOARD_FSM_DAMPING, source, clock_ms));
+    uint32_t lease = network.mode_lease_ms;
+    clock_ms += 20;
+    hello(502);
+    if (source == MODE_LINK) {
+      assert(network.fault_latched && network.stop_reason == MOTOR_STOP_NEW_SESSION);
+      continue;
+    }
+    assert(!network.fault_latched && network.fsm.target == BOARD_FSM_DAMPING);
+    assert(!link.controlled && network.mode_lease_ms == lease);
+    RobotLink_TransportFault(&link, &network, clock_ms);
+    assert(!network.fault_latched);
+    MotorNetwork_CheckSafety(&network, lease + ROBOT_COMMAND_LEASE_MS + 1);
+    assert(network.stop_reason == MOTOR_STOP_COMMAND_AGE);
+  }
+}
+
+static void rc_disarm_during_debug(void) {
+  init();
+  hello(503);
+  active(1);
+  network.rc_owns_modes = true;
+  network.motors[0].command.torque = .25f;
+  assert(MotorNetwork_RequestMode(&network, BOARD_FSM_ZERO_TORQUE, MODE_RC, clock_ms));
+  uint8_t old_set[12] = {1, 0}, id = 1;
+  w16(old_set + 6, 500);
+  command(R14_SET, old_set, sizeof old_set);
+  assert(!network.fault_latched && !link.controlled);
+  assert(answer[3] == R14_ACK && answer[15] == R14_ACK_RETIRED);
+  assert(network.motors[0].phase == MOTOR_STOP_WAIT && !network.motors[0].command.torque);
+  command(R14_DISABLE, &id, 1);
+  assert(answer[15] == R14_ACK_RETIRED);
+  command(R14_ENABLE, &id, 1);
+  assert(answer[15] == R14_ACK_RETIRED && !network.motors[0].enable_after_stop);
+  RobotLink_TransportFault(&link, &network, clock_ms);
+  hello(504);
+  assert(!network.fault_latched && network.fsm.pending && !network.disarm_confirmed);
+  /* A silent motor must still trip the stop handshake timeout. */
+  MotorNetwork_CheckSafety(&network, clock_ms + ROBOT_HANDSHAKE_MS + 1);
+  assert(network.fault_latched && network.stop_reason == MOTOR_STOP_HANDSHAKE);
+
+  init();
+  hello(505);
+  active(1);
+  assert(MotorNetwork_RequestMode(&network, BOARD_FSM_ZERO_TORQUE, MODE_RC, clock_ms));
+  command(R14_STOP, NULL, 0);
+  assert(network.fault_latched && network.stop_reason == MOTOR_STOP_REQUEST);
+}
+
+static void superseded_keep_and_new_enable(void) {
+  init();
+  hello(506);
+  uint8_t mode = BOARD_FSM_DAMPING;
+  command(R14_MODE, &mode, 1);
+  assert(!answer[15] && network.mode_source == MODE_LINK);
+  assert(MotorNetwork_RequestMode(&network, BOARD_FSM_ZERO_TORQUE, MODE_LOCAL, ++clock_ms));
+  uint32_t lease = network.mode_lease_ms;
+  ++clock_ms;
+  command(R14_KEEP_DAMPING, NULL, 0);
+  assert(answer[15] == R14_ACK_RETIRED && network.mode_lease_ms == lease);
+  for (unsigned tick = 0; tick < 12; ++tick) {
+    MotorNetwork_Step(&network, ++clock_ms, sent, NULL);
+    for (unsigned i = 0; i < ROBOT_MOTOR_COUNT; ++i) {
+      CanFrame f = feedback(i + 1, 0, clock_ms);
+      MotorNetwork_OnFrame(&network, robot_motor_config[i].bus, &f);
+    }
+  }
+  assert(network.disarm_confirmed && !network.fault_latched);
+  uint8_t old_set[12] = {1, 0}, id = 1;
+  command(R14_SET, old_set, sizeof old_set);
+  assert(answer[15] == R14_ACK_RETIRED && !link.controlled);
+  command(R14_ENABLE, &id, 1);
+  assert(!answer[15] && link.controlled == 1 && network.motors[0].enable_after_stop);
+}
+
 static void mode_protocol(void) {
   init();
   hello(77);
@@ -358,6 +495,34 @@ static void mode_protocol(void) {
   assert(network.fault_latched && network.stop_reason == MOTOR_STOP_COMMAND_AGE);
   command(R14_KEEP_DAMPING, NULL, 0);
   assert(answer[3] == R14_ACK && answer[15] == 1);
+}
+static void rate_protocol(void) {
+  for (unsigned axes = 7; axes <= 14; axes += 7) {
+    init();
+    hello(918);
+    rate_reports = dual_reports = 0;
+    network.fsm.acks = network.fsm.required = (1U << axes) - 1U;
+    for (unsigned id = 1; id <= axes; ++id) {
+      active(id);
+      network.motors[id - 1].feedback.mode = 2;
+    }
+    /* Both legacy encodings of command 11 must be rejected, even when
+       the workbench controls the whole group. Neither renews a lease. */
+    ++clock_ms;
+    uint8_t rate[3] = {2, 0xf4, 1};
+    for (unsigned skip = 0; skip <= 1; ++skip) {
+      command(11, rate + skip, 3 - skip);
+      assert(answer[3] == R14_ACK && answer[14] == 11 && answer[15] == 1);
+      assert(network.motors[axes - 1].command_ms == 100 && !network.fault_latched);
+      assert(link.controlled == network.fsm.required && link.host_ms == 100);
+    }
+    network.rates[0].sent[6] = 3001;
+    network.rates[1].sent[6] = 2999;
+    network.motors[6].rx_count = 3010;
+    network.motors[13].rx_count = 3003;
+    RobotLink_Step(&link, &network, &(RobotLinkHealth){0}, clock_ms, capture, NULL);
+    assert(rate_reports == (axes == 7) && dual_reports == (axes == 14));
+  }
 }
 static void fuzz(void) {
   init();
@@ -378,7 +543,12 @@ int main(int argc, char **argv) {
     return 0;
   }
   host_and_workbench();
+  rate_protocol();
+  damping_kd_protocol();
   damping_handover();
+  observer_sessions();
+  rc_disarm_during_debug();
+  superseded_keep_and_new_enable();
   mode_protocol();
   parser_tests();
   lease_batch_tests();

@@ -248,7 +248,15 @@ void DMA1_Channel2_IRQHandler(void) { HAL_DMA_IRQHandler(&hdma_usart1_tx); }
 /* USER CODE BEGIN 1 */
 #if defined(PICO_ROBOT14) || defined(PICO_RC_BENCH)
 void RcCapture_IRQHandler(void);
-void TIM2_IRQHandler(void){RcCapture_IRQHandler();}
+#if defined(PICO_ROBOT14)
+void RobotComm_CompareIRQ(void);
+#endif
+void TIM2_IRQHandler(void) {
+  RcCapture_IRQHandler();
+#if defined(PICO_ROBOT14)
+  RobotComm_CompareIRQ();
+#endif
+}
 #endif
 #if defined(PICO_ROBOT14)
 void LPUART1_IRQHandler(void){HAL_UART_IRQHandler(&hlpuart1);}

@@ -35,9 +35,21 @@ typedef struct {
 #define __disable_irq() ((void)0)
 #define __set_PRIMASK(mask) ((void)(mask))
 #define GPIOA 1U
+#define GPIOB 2U
+#define GPIO_PIN_0 1U
+#define GPIO_PIN_1 2U
+#define GPIO_PIN_2 4U
 #define GPIO_PIN_5 32U
 #define GPIO_PIN_SET 1U
 #define GPIO_PIN_RESET 0U
+#define GPIO_MODE_OUTPUT_PP 1U
+#define GPIO_NOPULL 0U
+#define GPIO_SPEED_FREQ_LOW 0U
+typedef struct { uint32_t Pin, Mode, Pull, Speed; } GPIO_InitTypeDef;
+void test_gpio_clock(unsigned port);
+#define __HAL_RCC_GPIOA_CLK_ENABLE() test_gpio_clock(GPIOA)
+#define __HAL_RCC_GPIOB_CLK_ENABLE() test_gpio_clock(GPIOB)
+void HAL_GPIO_Init(unsigned port, const GPIO_InitTypeDef *config);
 void HAL_GPIO_WritePin(unsigned port, unsigned pin, unsigned value);
 
 uint32_t HAL_GetTick(void);

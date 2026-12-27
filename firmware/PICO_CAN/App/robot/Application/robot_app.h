@@ -22,6 +22,8 @@ void Robot_RequestStop(void);
 bool Robot_RequestMode(BoardFsmMode mode);
 bool Robot_KeepDamping(void);
 bool Robot_GetSnapshot(RobotSnapshot *snapshot);
+/* Pass a zero-initialized sequence to read each new snapshot at most once. */
+bool Robot_ReadSnapshot(RobotSnapshot *snapshot, uint32_t *sequence);
 void Robot_SubmitHostBatch(const RobotHostBatch *batch);
 void Robot_HostTransportFault(void);
 void RobotHost_Task(void *argument);

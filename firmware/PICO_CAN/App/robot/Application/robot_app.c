@@ -1,4 +1,7 @@
 #include "Application/robot_app.h"
+#include "Application/feedback_clock.h"
+#include "board_signals.h"
+#include "main.h"
 #include "Communicate/robot_uart.h"
 #include "Peripheral/rc_capture.h"
 #include "FreeRTOS.h"
@@ -21,6 +24,7 @@ static RobotLink link;
 static RcSwitch rc_switch = {.need_low = true};
 /* Published inspection point for debugger; write via API, never poke state. */
 static RobotSnapshot snapshot;
+static uint32_t snapshot_sequence;
 static volatile bool ready, stop_requested;
 static uint32_t rejected, overruns;
 static bool device_send(void *ctx, const CanFrame *f, uint32_t now) {
@@ -33,10 +37,7 @@ bool Robot_RequestEnable(uint8_t id) {
   return osMessageQueuePut(commands, &r, 0, 0) == osOK;
 }
 bool Robot_SetCommand(uint8_t id, const RsCommand *c) {
-  if (!ready || !c || id < 1 || id > ROBOT_MOTOR_COUNT)
-    return false;
-  CanFrame validation;
-  if (!RsMotor_Command(&robot_motor_config[id - 1], c, &validation))
+  if (!ready || id < 1 || id > ROBOT_MOTOR_COUNT || !RsMotor_CommandValid(c))
     return false;
   AppRequest r = {.kind = APP_SET, .id = id, .timestamp = HAL_GetTick(), .command = *c};
   return osMessageQueuePut(commands, &r, 0, 0) == osOK;
@@ -77,17 +78,77 @@ static void service_host(uint32_t now) {
 }
 
 void Robot_RequestStop(void) { stop_requested = true; }
-bool Robot_GetSnapshot(RobotSnapshot *s) {
-  if (!ready || !s)
-    return false;
+/* Snapshot and sequence must come from the same publication. HostComm
+   polls every millisecond but copies a snapshot only once per publication. */
+bool Robot_ReadSnapshot(RobotSnapshot *s, uint32_t *sequence) {
+  if (!ready || !s) return false;
   taskENTER_CRITICAL();
-  *s = snapshot;
+  bool fresh = snapshot_sequence && (!sequence || *sequence != snapshot_sequence);
+  if (fresh) {
+    *s = snapshot;
+    if (sequence) *sequence = snapshot_sequence;
+  }
   taskEXIT_CRITICAL();
-  return true;
+  return fresh;
+}
+
+bool Robot_GetSnapshot(RobotSnapshot *s) {
+  return Robot_ReadSnapshot(s, NULL);
+}
+static void receive_can(uint8_t bus, uint32_t now) {
+  /* A silent, never-connected bus must not stop the other side. */
+  if (bus > 1 && RobotCan_BusFatal(bus))
+    MotorNetwork_StopAllCode(&network, now, MOTOR_STOP_CAN_FATAL, bus);
+  CanFrame f;
+  for (unsigned budget = 0; budget < 63 && RobotCan_Receive(bus, &f); budget++) {
+    if (bus == 1) {
+      (void)DeviceReader_OnFrame(&devices.bms, &f);
+      (void)DeviceReader_OnFrame(&devices.power, &f);
+    } else
+      MotorNetwork_OnFrame(&network, bus, &f);
+  }
+}
+
+static TaskHandle_t comm_task;
+/* TIM2 CH3 is an internal compare. Only wake the task here. All CAN sends,
+   state transitions and command validation remain in RobotComm. */
+void RobotComm_CompareIRQ(void) {
+  if ((TIM2->DIER & TIM_DIER_CC3IE) && (TIM2->SR & TIM_SR_CC3IF)) {
+    TIM2->SR = ~TIM_SR_CC3IF;
+    BaseType_t wake = pdFALSE;
+    vTaskNotifyGiveFromISR(comm_task, &wake);
+    portYIELD_FROM_ISR(wake);
+  }
+}
+
+/* One compare wakes the task at the earlier deadline. If both buses are
+   due, one pass services both. Millisecond work always resumes on the tick. */
+static void pace_motors(uint32_t tick) {
+  uint32_t deadline;
+  while (xTaskGetTickCount() == tick && !stop_requested &&
+         MotorNetwork_NextSlot(&network, TIM2->CNT, &deadline)) {
+    if ((int32_t)(TIM2->CNT - deadline) >= 0) {
+      uint32_t now = HAL_GetTick();
+      RobotCan_Service(now);
+      for (unsigned b = 0; b < ROBOT_MOTOR_BUSES; ++b)
+        if (network.rates[b].active) receive_can(b + 2, now);
+      if (!stop_requested)
+        MotorNetwork_RateStep(&network, HAL_GetTick(), TIM2->CNT, RobotCan_Send, NULL);
+      continue;
+    }
+    TIM2->CCR3 = deadline;
+    TIM2->SR = ~TIM_SR_CC3IF;
+    TIM2->DIER |= TIM_DIER_CC3IE;
+    /* Recheck after arming to cover an edge during compare setup. */
+    if ((int32_t)(deadline - TIM2->CNT) > 0 && xTaskGetTickCount() == tick)
+      (void)ulTaskNotifyTake(pdTRUE, 1);
+    TIM2->DIER &= ~TIM_DIER_CC3IE;
+  }
 }
 void RobotComm_Task(void *argument) {
   (void)argument;
-  _Static_assert(ROBOT_MEMBER_MASK > 0 && ROBOT_MEMBER_MASK <= 0x3fff, "Invalid Robot14 member mask");
+  _Static_assert(ROBOT_MEMBER_MASK == ROBOT_CAN2_MASK || ROBOT_MEMBER_MASK == ROBOT_ALL_MASK,
+                 "Invalid Robot14 member mask");
   ReaderConfig bms = {.kind = READER_BMS,
                       .power_id = ROBOT_POWER_ID,
                       .bms_rtr_dlc = 0,
@@ -114,10 +175,17 @@ void RobotComm_Task(void *argument) {
   if (!RobotUart_Start())
     Error_Handler();
   MotorNetwork_Init(&network, HAL_GetTick(), ROBOT_MEMBER_MASK);
+  network.abort_tx = RobotCan_AbortMotors;
+  BoardSignals signals = {0};
+  comm_task = xTaskGetCurrentTaskHandle();
   RcCapture_Start();
+  CanActivity_Start();
   ready = true;
-  uint32_t tick = osKernelGetTickCount(), published = 0, stop_generation = 0;
+  FeedbackClock publish = {.last_ms = osKernelGetTickCount()};
   for (;;) {
+    /* Always use the actual wake tick. A late pass must not leave the
+       compare scheduler permanently one tick behind. */
+    const uint32_t tick = osKernelGetTickCount();
     RcPulse pulse = RcCapture_Read();
     uint32_t now = HAL_GetTick();
     RobotCan_Service(now);
@@ -125,27 +193,17 @@ void RobotComm_Task(void *argument) {
       stop_requested = false;
       MotorNetwork_StopAllCode(&network, now, MOTOR_STOP_REQUEST, 0);
     }
-    for (uint8_t bus = 1; bus <= 3; bus++) {
-      /* Only a bus that has already carried traffic can be "lost". An empty
-         motor bus keeps probing but must not latch a stop for the other one. */
-      if (bus > 1 && RobotCan_BusFatal(bus))
-        MotorNetwork_StopAllCode(&network, now, MOTOR_STOP_CAN_FATAL, bus);
-      CanFrame f;
-      for (unsigned budget = 0; budget < 63 && RobotCan_Receive(bus, &f);
-           budget++) {
-        if (bus == 1) {
-          (void)DeviceReader_OnFrame(&devices.bms, &f);
-          (void)DeviceReader_OnFrame(&devices.power, &f);
-        } else
-          MotorNetwork_OnFrame(&network, bus, &f);
-      }
-    }
+    for (uint8_t bus = 1; bus <= 3; bus++) receive_can(bus, now);
+    /* A CAN ISR may have timestamped the final frame after this tick began.
+       Check existing leases before accepting commands that could renew them. */
+    now = HAL_GetTick();
     MotorNetwork_CheckSafety(&network, now);
     RcSwitch_Step(&rc_switch, &network, &pulse, now);
     AppRequest r;
     for (unsigned budget = 0;
          budget < 32 && osMessageQueueGet(commands, &r, NULL, 0) == osOK;
          budget++) {
+      now = HAL_GetTick();
       if (now - r.timestamp > ROBOT_COMMAND_LEASE_MS) {
         rejected++;
         continue;
@@ -173,6 +231,7 @@ void RobotComm_Task(void *argument) {
     uint32_t arrival;
     for (unsigned budget = 0; budget < 256 && RobotUart_Read(&byte, &arrival);
          budget++) {
+      now = HAL_GetTick();
       if (now - arrival > 50) {
         RobotLink_TransportFault(&link, &network, now);
         break;
@@ -191,19 +250,14 @@ void RobotComm_Task(void *argument) {
                             s.rx_dropped + s.fifo_lost, s.tx_expired};
       memcpy(health.can[bus - 1], values, sizeof(values));
     }
+    CanActivity_Service(&health.activity);
     RobotLink_Step(&link, &network, &health, now, RobotUart_Write, NULL);
     service_host(now);
-    /* Detect lease/handshake failure BEFORE dispatching any further controls.
-     */
-    MotorNetwork_CheckSafety(&network, now);
-    if (network.stop_generation != stop_generation) {
-      RobotCan_AbortMotors();
-      stop_generation = network.stop_generation;
-    }
+    /* Step checks the updated targets and cancels superseded TX before sending. */
     MotorNetwork_Step(&network, now, RobotCan_Send, NULL);
-    HAL_GPIO_WritePin(GPIOA, GPIO_PIN_5, BoardFsm_LedOn(&network.fsm, now) ? GPIO_PIN_SET : GPIO_PIN_RESET);
+    BoardSignals_Update(&signals, &network.fsm, SIGNAL_FSM, now);
     DualDeviceReader_Step(&devices, now, device_send, NULL);
-    if (now - published >= ROBOT_SNAPSHOT_MS) {
+    if (FeedbackClock_Due(&publish, osKernelGetTickCount())) {
       taskENTER_CRITICAL();
       snapshot.network = network;
       snapshot.devices = devices;
@@ -215,16 +269,24 @@ void RobotComm_Task(void *argument) {
       snapshot.task_overruns = overruns;
       for (uint8_t bus = 1; bus <= 3; bus++)
         snapshot.can[bus - 1] = RobotCan_GetStats(bus);
+      if (++snapshot_sequence == 0) ++snapshot_sequence; /* Zero means unpublished. */
       taskEXIT_CRITICAL();
-      published = now;
     }
-    tick++;
-    if ((int32_t)(osKernelGetTickCount() - tick) >= 0) {
-      overruns++;
-      tick = osKernelGetTickCount();
+    if ((network.rates[0].active || network.rates[1].active) &&
+        xTaskGetTickCount() == tick) {
+      pace_motors(tick);
+      uint32_t wake = xTaskGetTickCount();
+      if (wake != tick) {
+        overruns += wake - tick - 1U;
+        continue;
+      }
+    }
+    uint32_t elapsed = osKernelGetTickCount() - tick;
+    if (elapsed) {
+      overruns += elapsed;
       osDelay(1);
     } else
-      (void)osDelayUntil(tick);
+      (void)osDelayUntil(tick + 1U);
   }
 }
 void RobotTelemetry_Task(void *argument) {

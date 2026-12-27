@@ -19,6 +19,7 @@ target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE ROBOT_MEMBER_MASK=${PIC
 option(PICO_POWER_CURRENT_ID_LOW16_CONFIRMED "Verified type03 ID[15:0] reports board current in 0.01 A" OFF)
 target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE ROBOT_POWER_CURRENT_ID_LOW16=$<BOOL:${PICO_POWER_CURRENT_ID_LOW16_CONFIRMED}>)
 target_sources(${CMAKE_PROJECT_NAME} PRIVATE
+    App/robot/Communicate/can_activity.c
     App/robot/Communicate/pico_mcu.c App/robot/Communicate/host_uart.c
     App/robot/Application/host_comm.c Core/Src/dma.c
     App/robot/Peripheral/rc_capture.c App/robot/Modules/rc_switch.c

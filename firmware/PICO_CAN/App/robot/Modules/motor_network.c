@@ -9,9 +9,14 @@ static void phase(RobotMotor *m, MotorPhase p, uint32_t now) {
   m->phase_ms = now;
   m->next_tx_ms = now;
 }
+/* Mode changes retire outstanding requests and both TIM2 schedules. */
+static void reset_schedules(MotorNetwork *n) {
+  memset(n->rates, 0, sizeof(n->rates));
+}
 void MotorNetwork_Init(MotorNetwork *n, uint32_t now, uint16_t members) {
   memset(n, 0, sizeof(*n));
-  BoardFsm_BeginGroup(&n->fsm, now, members, members && !(members & ~0x3fffU));
+  n->damping_kd_milli = 600;
+  BoardFsm_BeginGroup(&n->fsm, now, members, members && !(members & ~ROBOT_ALL_MASK));
   if (n->fsm.state == BOARD_FSM_FAULT)
     MotorNetwork_StopAllCode(n, now, MOTOR_STOP_FSM_TIMEOUT, 0);
 }
@@ -20,6 +25,7 @@ void MotorNetwork_StopAllCode(MotorNetwork *n, uint32_t now, uint8_t reason,
   if (n->fault_latched)
     return;
   n->fault_latched = true;
+  reset_schedules(n);
   n->damping_takeover = false;
   n->host_controlled = 0;
   n->disarm_confirmed = false;
@@ -27,8 +33,8 @@ void MotorNetwork_StopAllCode(MotorNetwork *n, uint32_t now, uint8_t reason,
   n->fsm.pending = false;
   n->stop_reason = reason;
   n->stop_motor = motor;
-  n->stop_generation++;
-  n->stop_pending = (1U << ROBOT_MOTOR_COUNT) - 1U;
+  n->abort_pending = true;
+  n->stop_pending = ROBOT_ALL_MASK;
   for (unsigned i = 0; i < ROBOT_MOTOR_COUNT; i++) {
     RobotMotor *m = &n->motors[i];
     memset(&m->command, 0, sizeof(m->command));
@@ -58,23 +64,38 @@ static bool idle_ready(const RobotMotor *m, uint32_t now) {
 static bool stationary_idle(const RobotMotor *m, uint32_t now) {
   return idle_ready(m, now) && fabsf(m->measured_velocity) <= 0.1f;
 }
-/* Only a confirmed DEBUG -> DAMPING transfer can engage damping in motion.
-   ACTIVE drives report type 2, not the idle 0x7019/0x701B readbacks. */
-static bool can_take_damping(const RobotMotor *m, uint32_t now) {
-  if (m->phase == MOTOR_IDLE)
-    return idle_ready(m, now);
+/* Configuration only. Never arm, change mode or renew a control lease. */
+bool MotorNetwork_SetDampingKd(MotorNetwork *n, uint16_t milli, uint32_t now) {
+  if (!n || milli > 800U || milli % 50U || n->fault_latched || n->host_controlled ||
+      n->fsm.pending || n->fsm.state != BOARD_FSM_ZERO_TORQUE ||
+      n->fsm.target != BOARD_FSM_ZERO_TORQUE)
+    return false;
+  for (unsigned i = 0; i < ROBOT_MOTOR_COUNT; ++i)
+    if ((n->fsm.required & (1U << i)) && !idle_ready(&n->motors[i], now))
+      return false;
+  n->damping_kd_milli = milli;
+  return true;
+}
+/* ACTIVE drives report type 2 rather than the idle 0x7019/0x701B readbacks. */
+static bool active_ready(const RobotMotor *m, uint32_t now) {
   return m->phase == MOTOR_ACTIVE && m->feedback_seen && m->feedback.mode == 2 &&
          !m->feedback.faults && !m->fault_word && isfinite(m->feedback.velocity) &&
          now - m->feedback_ms <= ROBOT_FEEDBACK_TIMEOUT_MS &&
          now - m->command_ms <= ROBOT_COMMAND_LEASE_MS;
 }
-static RsCommand damping_command(const RobotMotor *m, bool takeover) {
-  float kd = 0.60f;
-  if (takeover) {
-    /* Rise by at most 0.10 per submitted control frame, reduce immediately.
-       Leave headroom below the independent 2 Nm estimated-effort trip. */
-    if (m->last_damping_kd + 0.10f < kd)
-      kd = m->last_damping_kd + 0.10f;
+/* Only a confirmed DEBUG -> DAMPING transfer can engage damping in motion. */
+static bool can_take_damping(const RobotMotor *m, uint32_t now) {
+  return m->phase == MOTOR_IDLE ? idle_ready(m, now) : active_ready(m, now);
+}
+static RsCommand damping_command(const MotorNetwork *n, unsigned i, uint32_t now) {
+  const RobotMotor *m = &n->motors[i];
+  float kd = n->damping_kd_milli / 1000.0f;
+  if (n->damping_takeover) {
+    /* Preserve the old 0.10 per 10 ms ramp at the faster control rate.
+       The first frame is capped at 0.10. Reductions take effect immediately. */
+    uint32_t elapsed = (n->damping_sent & (1U << i)) ? now - m->last_damping_ms : 10U;
+    float limit = m->last_damping_kd + (elapsed >= 10U ? 0.10f : elapsed * 0.01f);
+    if (limit < kd) kd = limit;
     float speed = fabsf(m->feedback.velocity);
     if (kd * speed > 1.80f)
       kd = 1.80f / speed;
@@ -102,7 +123,7 @@ bool MotorNetwork_Enable(MotorNetwork *n, uint8_t id, uint32_t now) {
      standby group whose expected nodes still have fresh readbacks. */
   if (!n->rc_owns_modes && n->fsm.state == BOARD_FSM_ZERO_TORQUE && readable(n, now) == n->fsm.required) {
     BoardFsm_Request(&n->fsm, BOARD_FSM_DEBUG_RESERVED, now);
-    BoardFsm_Step(&n->fsm, now, readable(n, now));
+    BoardFsm_Step(&n->fsm, now, n->fsm.required);
   }
   if (n->fsm.state != BOARD_FSM_DEBUG_RESERVED)
     return false;
@@ -118,8 +139,8 @@ bool MotorNetwork_Disable(MotorNetwork *n, uint8_t id, uint32_t now) {
     return MotorNetwork_RequestMode(n, BOARD_FSM_ZERO_TORQUE, n->mode_source, now);
   if (m->phase == MOTOR_IDLE)
     return true;
-  n->stop_generation++; /* Cancel any in-flight control before normal disable.
-                         */
+  reset_schedules(n);
+  n->abort_pending = true;
   m->enable_after_stop = false;
   m->stop_submitted = false;
   m->command = (RsCommand){0};
@@ -130,17 +151,8 @@ static bool command_allowed(const MotorNetwork *n, uint8_t id, const RsCommand *
   if (!n || n->fault_latched || id < 1 || id > ROBOT_MOTOR_COUNT || !c)
     return false;
   const RobotMotor *m = &n->motors[id - 1];
-  CanFrame f;
-  if (m->phase != MOTOR_ACTIVE ||
-      !RsMotor_Command(&robot_motor_config[id - 1], c, &f))
-    return false;
-  /* Also bound initial/observed impedance error. These are commissioning
-     guards, not a certified torque limit; the plant and quantization still
-     matter. */
-  float effort = fabsf(c->torque) +
-                 c->kp * fabsf(c->position - m->feedback.position) +
-                 c->kd * fabsf(c->velocity - m->feedback.velocity);
-  return effort <= 2.0f;
+  return m->phase == MOTOR_ACTIVE && RsMotor_CommandValid(c) &&
+         RsMotor_EstimatedEffort(c, &m->feedback) <= ROBOT_MAX_ESTIMATED_EFFORT_NM;
 }
 static bool set_command(MotorNetwork *n, uint8_t id, const RsCommand *c, uint32_t now) {
   if (!command_allowed(n, id, c)) return false;
@@ -198,6 +210,7 @@ bool MotorNetwork_HostBatch(MotorNetwork *n, const RobotHostBatch *b, uint32_t n
     m->command_ms = b->received_ms;
   }
   if (arming) {
+    reset_schedules(n);
     n->disarm_confirmed = false;
     n->host_controlled = b->mask;
   }
@@ -248,7 +261,8 @@ bool MotorNetwork_RequestMode(MotorNetwork *n, BoardFsmMode mode, RobotModeSourc
     BoardFsm_RequestDisarm(fsm, now);
   else if (BoardFsm_Request(fsm, mode, now) != BOARD_FSM_ACCEPTED)
     return false;
-  n->stop_generation++;
+  reset_schedules(n);
+  n->abort_pending = true;
   n->disarm_confirmed = false;
   n->host_controlled = 0;
   n->damping_sent = 0;
@@ -263,7 +277,7 @@ bool MotorNetwork_RequestMode(MotorNetwork *n, BoardFsmMode mode, RobotModeSourc
     if (takeover && m->phase == MOTOR_ACTIVE) {
       /* Already in MIT mode with watchdog configured. Retire the debug
          target immediately, without a stop/re-enable gap. */
-      m->command = damping_command(m, true);
+      m->command = damping_command(n, i, now);
       m->command_ms = m->next_tx_ms = now;
       m->enable_after_stop = false;
     } else if (mode == BOARD_FSM_DAMPING)
@@ -292,6 +306,15 @@ void MotorNetwork_OnFrame(MotorNetwork *n, uint8_t bus, const CanFrame *f) {
     m->feedback_ms = now;
     m->feedback_seen = true;
     m->rx_count++;
+    MotorRate *r = &n->rates[bus - 2];
+    if (r->active && fb.mode == 2) {
+      unsigned i = (id - 1U) % ROBOT_MOTORS_PER_BUS, bit = 1U << i;
+      uint32_t gap = f->timestamp_us - r->last_rx_us[i];
+      if ((r->seen & bit) && gap > r->max_gap_us) r->max_gap_us = gap;
+      r->last_rx_us[i] = f->timestamp_us;
+      r->seen |= bit;
+      r->pending &= ~bit;
+    }
     if (fb.faults) {
       MotorNetwork_StopAllCode(n, now, MOTOR_STOP_MOTOR_FAULT, id);
       return;
@@ -426,6 +449,7 @@ static bool send_motor(MotorNetwork *n, unsigned i, uint32_t now,
     m->stop_submitted = true;
   }
   if (m->phase == MOTOR_ACTIVE && n->fsm.target == BOARD_FSM_DAMPING) {
+    m->last_damping_ms = now;
     m->last_damping_kd = m->command.kd;
     if (!(n->damping_sent & (1U << i))) {
       n->damping_sent |= 1U << i;
@@ -435,7 +459,7 @@ static bool send_motor(MotorNetwork *n, unsigned i, uint32_t now,
   if (next != m->phase)
     phase(m, next, now);
   m->next_tx_ms =
-      now + (m->phase == MOTOR_STOP_WAIT ? 50U : ROBOT_CONTROL_PERIOD_MS);
+      now + (m->phase == MOTOR_STOP_WAIT ? 50U : ROBOT_REPLY_WAIT_MS);
   return true;
 }
 void MotorNetwork_CheckSafety(MotorNetwork *n, uint32_t now) {
@@ -459,7 +483,7 @@ void MotorNetwork_CheckSafety(MotorNetwork *n, uint32_t now) {
     for (unsigned i = 0; i < ROBOT_MOTOR_COUNT; i++) {
       const RobotMotor *m = &n->motors[i];
       if (!(n->fsm.required & (1U << i)) || m->phase != MOTOR_ACTIVE) continue;
-      const RsCommand damping = damping_command(m, n->damping_takeover);
+      const RsCommand damping = damping_command(n, i, now);
       if ((m->command_ms != n->mode_lease_ms || m->command.kd != damping.kd) &&
           !set_command(n, i + 1, &damping, n->mode_lease_ms)) {
         MotorNetwork_StopAllCode(n, now, MOTOR_STOP_EFFORT, i + 1);
@@ -469,26 +493,21 @@ void MotorNetwork_CheckSafety(MotorNetwork *n, uint32_t now) {
   }
   for (unsigned i = 0; i < ROBOT_MOTOR_COUNT; i++) {
     RobotMotor *m = &n->motors[i];
-    if ((n->host_controlled & (1U << i)) && now - m->command_ms > ROBOT_COMMAND_LEASE_MS) {
+    bool stale_command = now - m->command_ms > ROBOT_COMMAND_LEASE_MS;
+    if ((n->host_controlled & (1U << i)) && stale_command) {
       MotorNetwork_StopAllCode(n, now, MOTOR_STOP_HOST_LEASE, i + 1);
       return;
     }
     if (m->phase == MOTOR_ACTIVE) {
       bool stale_feedback = !m->feedback_seen ||
                             now - m->feedback_ms > ROBOT_FEEDBACK_TIMEOUT_MS;
-      bool stale_command = now - m->command_ms > ROBOT_COMMAND_LEASE_MS;
-      float effort = fabsf(m->command.torque) +
-                     m->command.kp *
-                         fabsf(m->command.position - m->feedback.position) +
-                     m->command.kd *
-                         fabsf(m->command.velocity - m->feedback.velocity);
       if (stale_feedback)
         MotorNetwork_StopAllCode(n, now, MOTOR_STOP_FEEDBACK_AGE,
                                  (uint8_t)(i + 1));
       else if (stale_command)
         MotorNetwork_StopAllCode(n, now, MOTOR_STOP_COMMAND_AGE,
                                  (uint8_t)(i + 1));
-      else if (effort > 2.0f)
+      else if (!(RsMotor_EstimatedEffort(&m->command, &m->feedback) <= ROBOT_MAX_ESTIMATED_EFFORT_NM))
         MotorNetwork_StopAllCode(n, now, MOTOR_STOP_EFFORT, (uint8_t)(i + 1));
       else
         continue;
@@ -500,18 +519,119 @@ void MotorNetwork_CheckSafety(MotorNetwork *n, uint32_t now) {
     }
   }
 }
+/* Every confirmed ACTIVE drive gets its own 300 Hz stream, whether the
+   target source is the workbench, USART1, damping or a local command.
+   Keep idle reads and all handshakes on the millisecond path. */
+static void schedule_active(MotorNetwork *n, unsigned b) {
+  MotorRate *r = &n->rates[b];
+  unsigned start = b * ROBOT_MOTORS_PER_BUS;
+  uint8_t active = 0;
+  if (!n->fault_latched && (n->fsm.target == BOARD_FSM_DEBUG_RESERVED ||
+                            n->fsm.target == BOARD_FSM_DAMPING)) {
+    for (unsigned i = 0; i < ROBOT_MOTORS_PER_BUS; ++i)
+      if ((n->fsm.required & (1U << (start + i))) && n->motors[start + i].phase == MOTOR_ACTIVE)
+        active |= 1U << i;
+  }
+  if (!active) {
+    if (r->active) *r = (MotorRate){0};
+    return;
+  }
+  if (active == r->active) return;
+  r->active = active;
+  r->pending &= active;
+  r->seen &= active;
+  r->fraction = 0;
+}
+
+bool MotorNetwork_NextSlot(const MotorNetwork *n, uint32_t us, uint32_t *deadline) {
+  bool found = false;
+  for (unsigned b = 0; b < ROBOT_MOTOR_BUSES; ++b) {
+    const MotorRate *r = &n->rates[b];
+    if (!r->active) continue;
+    uint32_t next = r->started ? r->next_us : us;
+    if (!found || (int32_t)(next - *deadline) < 0) *deadline = next;
+    found = true;
+  }
+  return found;
+}
+
+/* Fractional microseconds accumulate independently on each bus. Never burst
+   to catch up. Missing replies never change the configured cadence. */
+static void pace_bus(MotorNetwork *n, unsigned b, uint32_t now, uint32_t us,
+                     RobotMotorSend send, void *ctx) {
+  MotorRate *r = &n->rates[b];
+  if (!r->active) return;
+  if (!r->started) {
+    r->next_us = us;
+    r->started = true;
+  }
+  if (!due(us, r->next_us)) return;
+  uint32_t slots = (uint32_t)__builtin_popcount(r->active) * ROBOT_CONTROL_HZ;
+  uint32_t late = us - r->next_us;
+  if (late > r->max_late_us) r->max_late_us = late;
+  uint32_t skipped = ((late + 1U) * slots - 1U - r->fraction) / 1000000U;
+  if (skipped) {
+    r->missed += skipped;
+    r->next_us = us;
+    r->fraction = 0;
+  }
+  r->fraction += 1000000U;
+  r->next_us += r->fraction / slots;
+  r->fraction %= slots;
+
+  unsigned start = b * ROBOT_MOTORS_PER_BUS;
+  /* Expire only unanswered requests. Each affected drive may retry at
+     its next regular slot after 10 ms. Never refresh its feedback lease
+     here: a persistently silent drive still causes a global stop. */
+  for (unsigned k = 0; k < ROBOT_MOTORS_PER_BUS; ++k)
+    if ((r->pending & (1U << k)) && due(now, n->motors[start + k].next_tx_ms))
+      r->pending &= ~(1U << k);
+
+  /* Replies have lower priority. Bound in-flight commands per bus and ID. */
+  unsigned i = r->cursor;
+  while (!(r->active & (1U << i))) i = (i + 1U) % ROBOT_MOTORS_PER_BUS;
+  r->cursor = (i + 1U) % ROBOT_MOTORS_PER_BUS;
+  if (n->motors[start + i].phase != MOTOR_ACTIVE || (r->pending & (1U << i)) ||
+      __builtin_popcount(r->pending) >= ROBOT_BUS_MAX_IN_FLIGHT ||
+      !send_motor(n, start + i, now, send, ctx)) {
+    r->deferred++;
+    return;
+  }
+  r->pending |= 1U << i;
+  r->sent[i]++;
+}
+
+void MotorNetwork_RateStep(MotorNetwork *n, uint32_t now, uint32_t us,
+                           RobotMotorSend send, void *ctx) {
+  if (!n || !send) return;
+  MotorNetwork_CheckSafety(n, now);
+  if (n->fault_latched || n->abort_pending ||
+      (n->fsm.target != BOARD_FSM_DEBUG_RESERVED && n->fsm.target != BOARD_FSM_DAMPING)) {
+    reset_schedules(n);
+    return;
+  }
+  for (unsigned b = 0; b < ROBOT_MOTOR_BUSES; ++b)
+    pace_bus(n, b, now, us, send, ctx);
+}
+
 void MotorNetwork_Step(MotorNetwork *n, uint32_t now, RobotMotorSend send,
                        void *ctx) {
   if (!n || !send)
     return;
   MotorNetwork_CheckSafety(n, now);
+  if (n->abort_pending) {
+    if (n->abort_tx) n->abort_tx();
+    n->abort_pending = false;
+  }
   for (unsigned bus = 2; bus <= 3; bus++) {
-    unsigned b = bus - 2, start = b * 7;
+    unsigned b = bus - 2, start = b * ROBOT_MOTORS_PER_BUS;
+    schedule_active(n, b);
+    if (n->rates[b].active == ROBOT_CAN2_MASK) continue;
     bool sent = false;
-    for (unsigned k = 0; k < 7; k++) {
-      unsigned slot = (n->cursor[b] + k) % 7, i = start + slot;
+    for (unsigned k = 0; k < ROBOT_MOTORS_PER_BUS; k++) {
+      unsigned slot = (n->cursor[b] + k) % ROBOT_MOTORS_PER_BUS, i = start + slot;
       RobotMotor *m = &n->motors[i];
-      if (!due(now, m->next_tx_ms))
+      if (m->phase == MOTOR_ACTIVE || !due(now, m->next_tx_ms))
         continue;
       if (n->fault_latched) {
         if (!(n->stop_pending & (1U << i)))
@@ -527,7 +647,7 @@ void MotorNetwork_Step(MotorNetwork *n, uint32_t now, RobotMotorSend send,
       } else
         sent = send_motor(n, i, now, send, ctx);
       if (sent) {
-        n->cursor[b] = (uint8_t)((slot + 1) % 7);
+        n->cursor[b] = (uint8_t)((slot + 1) % ROBOT_MOTORS_PER_BUS);
         break;
       }
     }
@@ -535,8 +655,8 @@ void MotorNetwork_Step(MotorNetwork *n, uint32_t now, RobotMotorSend send,
       continue;
     /* A periodic ACTIVE axis must not keep rewinding idle polling to the
        same neighbour: DEBUG -> DAMPING needs fresh readbacks for all idle IDs. */
-    for (unsigned k = 0; k < 7; k++) {
-      unsigned slot = (n->poll_cursor[b] + k) % 7, i = start + slot;
+    for (unsigned k = 0; k < ROBOT_MOTORS_PER_BUS; k++) {
+      unsigned slot = (n->poll_cursor[b] + k) % ROBOT_MOTORS_PER_BUS, i = start + slot;
       RobotMotor *m = &n->motors[i];
       if (m->phase != MOTOR_IDLE)
         continue;
@@ -547,8 +667,8 @@ void MotorNetwork_Step(MotorNetwork *n, uint32_t now, RobotMotorSend send,
               : 0x701B;
       CanFrame f = RsMotor_Read((uint8_t)(i + 1), index);
       if (send(ctx, (uint8_t)bus, &f, now)) {
-        n->poll_cursor[b] = (uint8_t)((slot + 1) % 7);
-        n->next_poll_ms[b] = now + 5;
+        n->poll_cursor[b] = (uint8_t)((slot + 1) % ROBOT_MOTORS_PER_BUS);
+        n->next_poll_ms[b] = now + ROBOT_IDLE_POLL_MS;
       }
       break;
     }

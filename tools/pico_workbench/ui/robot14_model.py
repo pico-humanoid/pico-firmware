@@ -18,6 +18,14 @@ from pathlib import Path
 
 HELLO, ENABLE, SET, PING, STOP, DISABLE, SELECT, MODE, KEEP_DAMPING = range(1, 10)
 INFO, ACK, STATE, NODE, FSM = 0x81, 0x82, 0x90, 0x91, 0x92
+SET_KD, KD_REPORT = 10, 0x93
+RATE_REPORT = 0x94
+DUAL_RATE_REPORT = 0x96
+RATE_DATA = struct.Struct('<HH18I')
+ACTIVITY_REPORT = 0x95
+ACTIVITY_DATA = struct.Struct('<6IH4B')
+ACTIVITY_DMA_FAULT, ACTIVITY_CEL_SATURATED = 1, 2
+KD_DATA = struct.Struct('<H')  # Group damping preset, in thousandths.
 SIGNATURE = 0x14A20C03
 HEADER = struct.Struct('<2sBBHII')
 INFO_DATA = struct.Struct('<I12sIIHH')
@@ -25,7 +33,7 @@ NODE_DATA = struct.Struct('<8Biiih5hHHIIH')
 STATE_DATA = struct.Struct('<IBH7I15I')
 FSM_DATA = struct.Struct('<4B2HB')
 DIAGNOSTIC = 0x8F
-ACK_RETIRED = 2  # Board has already replaced debug outputs with damping.
+ACK_RETIRED = 2  # Damping takeover or group disarm superseded the command.
 DIAGNOSTIC_DATA = struct.Struct('<4BHHh')
 # motor_network.h: MOTOR_STOP_* and robot_link.c: SET_REASON_* are distinct.
 STOP_REASONS = ('UNKNOWN', 'FEEDBACK_AGE', 'COMMAND_AGE', 'EFFORT', 'HANDSHAKE',
@@ -41,6 +49,14 @@ PHASES = ('IDLE', 'STOP_WAIT', 'MODE_WRITE', 'MODE_QUERY', 'MODE_WAIT',
           'WD_WRITE', 'WD_QUERY', 'WD_WAIT', 'ZERO', 'ENABLE', 'ENABLE_WAIT', 'ACTIVE', 'FAULT')
 ZERO = (0, 0, 0, 0, 0)
 CAPS = ((-12.57, 12.57), (-1, 1), (-1, 1), (0, 5), (0, 1))
+BUS_IDS = {2: range(1, 8), 3: range(8, 15)}
+CAN2_MASK = 0x007f
+ALL_MASK = 0x3fff
+MOTOR_BITRATE = 1_000_000
+# Allow for snapshot skew around the 1 Mbit/s extended DLC8 frame limit.
+MAX_FRAMES_PER_SEC = 8000
+# Zero-target frame sizes with intermission, from docs/CAN2_Rate_Test.md.
+ZERO_TX_BITS, ZERO_RX_BITS = 148.43, 140.17
 
 
 def topology(motor_id):
@@ -104,6 +120,13 @@ class Parser:
         return frames
 
 
+def enable_seconds(value):
+    seconds = float(value)
+    if not 1 <= seconds <= 60:
+        raise ValueError('本次使能时长必须为 1–60 秒，到时自动请求该电机停机')
+    return seconds
+
+
 def target(values):
     if len(values) != 5:
         raise ValueError('需要 p / v / τ / Kp / Kd 五项')
@@ -154,10 +177,14 @@ def manual_allowed(fsm, requested):
                               fsm['state'] in ('ZERO_TORQUE', 'DEBUG_RESERVED')))
 
 
+def idle_ready(node, now):
+    return (fresh(node, now) and node['phase'] == 'IDLE' and not node['faults']
+            and not node['fault_word'] and math.isfinite(node['v']))
+
+
 def enable_ready(node, now, fsm):
     """Use the same admission rule for single, group and queued ENABLE."""
-    if (not fresh(node, now) or node['phase'] != 'IDLE' or node['faults'] or
-            node['fault_word'] or not math.isfinite(node['v'])):
+    if not idle_ready(node, now):
         return False
     if fsm:
         if fsm['pending'] or not (fsm['members'] & (1 << (node['id'] - 1))):
@@ -167,6 +194,120 @@ def enable_ready(node, now, fsm):
         if fsm['state'] != 'ZERO_TORQUE' or fsm.get('rc_owns_modes'):
             return False
     return abs(node['v']) <= .1
+
+
+def kd_ready(fsm, nodes, now):
+    # Configuration is allowed in RC standby too. Never require CAN3 on FSM7.
+    if (not fsm or fsm['state'] != 'ZERO_TORQUE' or fsm['pending'] or
+            fsm['members'] not in (CAN2_MASK, ALL_MASK)):
+        return False
+    return all(idle_ready(nodes.get(mid), now)
+               for mid in range(1, 15) if fsm['members'] & (1 << (mid - 1)))
+
+
+def active_mask(fsm, nodes, now, bus):
+    """Only count feedback for running drives. Idle reads share the RX counter."""
+    if (not fsm or fsm['state'] not in ('DEBUG_RESERVED', 'DAMPING') or fsm['pending'] or
+            fsm['members'] not in (CAN2_MASK, ALL_MASK) or bus not in BUS_IDS or
+            (bus == 3 and fsm['members'] != ALL_MASK)):
+        return 0
+    # The NODE sweep takes 140 ms. Check its age independently of the
+    # feedback age reported by the MCU at the time of that NODE sample.
+    return sum(1 << bit for bit, mid in enumerate(BUS_IDS[bus])
+               if (n := nodes.get(mid)) and n['phase'] == 'ACTIVE' and n['mode'] == 2
+               and n['flags'] & 4 and not (n['faults'] or n['fault_word'])
+               and n['fb_age'] <= 100 and now - n['received'] <= .35)
+
+
+def _window_ms(first, last):
+    """Board timestamps and cumulative counters wrap as unsigned 32-bit values."""
+    dt = (last['stamp'] - first['stamp']) & 0xffffffff
+    return dt if 100 <= dt <= 1500 else None
+
+
+def _frame_rates(first, last, ms):
+    return [((b - a) & 0xffffffff) * 1000 / ms for a, b in zip(first, last)]
+
+
+def can_window(first, last, neutral, bus=2):
+    """Rates from board timestamps. Occupancy includes the 3-bit intermission."""
+    dt = _window_ms(first, last)
+    if not dt:
+        return None
+    rx, tx = _frame_rates(first['can'][bus - 1][:2], last['can'][bus - 1][:2], dt)
+    if rx + tx > MAX_FRAMES_PER_SEC:
+        return None  # Counter reset or inconsistent snapshot.
+    # Only CAN2 has a measured zero-target frame-size distribution.
+    if bus == 2 and neutral:
+        fraction = (tx * ZERO_TX_BITS + rx * ZERO_RX_BITS) / MOTOR_BITRATE
+        load = f'约 {fraction:.1%}（零目标估算）'
+    else:
+        scale = (rx + tx) * 100 / MOTOR_BITRATE
+        load = f'{scale * 131:.1f}–{scale * 160:.1f}%（帧长估算范围）'
+    return tx, rx, load
+
+
+def activity_window(first, last):
+    """Compute CAN2 busy time from G474 ACT counters, independent of frame counts."""
+    if not first or not last or (first['flags'] | last['flags']) & ACTIVITY_DMA_FAULT:
+        return None
+    dt = _window_ms(first, last)
+    if not dt or any(first[k] != last[k] for k in ('gaps', 'invalid')):
+        return None
+    idle, rx, tx = ((last[k] - first[k]) & 0xffffffff for k in ('idle', 'rx', 'tx'))
+    total = idle + rx + tx
+    # 160 MHz / 3989. Reject stopped DMA, lost wraps and counter resets.
+    hz = total * 1000 / dt
+    if not 38000 <= hz <= 42000:
+        return None
+    return dict(mean=100 * (tx + rx) / total, tx=100 * tx / total, rx=100 * rx / total,
+                samples=total, hz=hz, ms=dt)
+
+
+@dataclass(frozen=True)
+class MotorBusSample:
+    """Join optional reports only with the STATE from the same board tick."""
+    health: dict
+    rate: dict | None
+    activity: dict | None
+    neutral: bool
+    active: int
+
+    @property
+    def hz(self):
+        return self.rate['hz'] if self.rate else None
+
+    def feedback_hz(self, previous):
+        if not self.rate or self.hz != previous.hz or self.active != previous.active:
+            return None
+        ms = _window_ms(previous.health, self.health)
+        if not ms:
+            return None
+        rates = _frame_rates(previous.rate['rx'], self.rate['rx'], ms)
+        # Reject counter resets independently of the aggregate bus counters.
+        if sum(rates) > MAX_FRAMES_PER_SEC:
+            return None
+        return [hz if self.active & (1 << bit) else None for bit, hz in enumerate(rates)]
+
+
+def can_sample(health, rate, activity, fsm, nodes, now, bus=2):
+    active = 0
+    if (rate and rate['stamp'] == health['stamp'] and rate.get('bus', 2) == bus
+            and not health.get('latched')):
+        active = active_mask(fsm, nodes, now, bus)
+    if activity and (bus != 2 or activity['stamp'] != health['stamp']):
+        activity = None
+    neutral = bus == 2 and active == CAN2_MASK and all(nodes[i]['target'] == ZERO for i in BUS_IDS[bus])
+    return MotorBusSample(health, rate if active else None, activity, neutral, active)
+
+
+@dataclass
+class KdRequest:
+    """One ACK followed by a matching readback in thousandths of Kd."""
+    seq: int
+    value: int
+    sent: float
+    accepted: bool = False
 
 
 @dataclass
@@ -197,6 +338,8 @@ class Controller:
         self.info = None
         self.fsm = self.mode_request = None
         self.fsm_rx = self.health_rx = float('-inf')
+        self.kd_rx = float('-inf')
+        self.kd_request = None
         self.damping = False
         self.next_keep = now
 
@@ -212,6 +355,8 @@ class Controller:
         return self.seq
 
     def clear_controls(self):
+        if self.kd_request:
+            self.finish_kd()
         self.targets.clear()
         self.pending.clear()
         self.deadlines.clear()
@@ -220,14 +365,18 @@ class Controller:
         self.damping = False
         self.outbox.clear()
 
-    def retire_debug(self):
-        # An external handover is not a fault. Do not start renewing the
-        # other source's damping, or discard a queued STOP / standby request.
-        if self.latched or self.mode_request or self.damping:
+    def retire_controls(self, disarming=False):
+        # A queued STOP or explicit standby request must survive a handover.
+        if self.latched or not self.owns:
             return
-        if self.targets or self.pending or self.stopping:
-            self.clear_controls()
-            self.events.append(('message', '板端阻尼已接管，已撤销逐台目标；本窗口不续约。'))
+        if self.mode_request and self.mode_request.mode == STANDBY:
+            return
+        if not disarming and (self.mode_request or self.damping):
+            return
+        if self.mode_request:
+            self.events.append(('mode_request', None))
+        self.clear_controls()
+        self.events.append(('message', '板端已撤销原控制，工作台停止发送旧目标和续约。'))
 
     def stop(self, reason):
         self.clear_controls()
@@ -236,7 +385,26 @@ class Controller:
         self.events.append(('mode_request', None))
         self.events.append(('message', reason + '；已请求全部锁存停机，等待板端确认。'))
 
+    def set_kd(self, milli, now):
+        if type(milli) is not int or not 0 <= milli <= 800 or milli % 50:
+            raise ValueError('整组阻尼 Kd 范围为 0.00–0.80，步长 0.05')
+        if (not self.token or self.latched or self.owns or self.kd_request or
+                now - min(self.kd_rx, self.fsm_rx, self.health_rx) > FSM_FRESH or
+                not kd_ready(self.fsm, self.nodes, now)):
+            raise ValueError('请在零力矩待机时等待全组 IDLE、反馈有效和板端 Kd 回读')
+        seq = self.send(SET_KD, KD_DATA.pack(milli))
+        self.kd_request = KdRequest(seq, milli, now)
+        self.events.append(('kd_pending', milli))
+
+    def finish_kd(self, message=None):
+        self.kd_request = None
+        self.events.append(('kd_pending', None))
+        if message:
+            self.events.append(('message', message))
+
     def request_mode(self, mode, now):
+        if mode == DAMPING and self.kd_request:
+            raise ValueError('请等待板端确认整组阻尼 Kd')
         requested = self.mode_request.mode if self.mode_request else None
         if (not self.token or self.latched or now-self.fsm_rx > FSM_FRESH or
                 now-self.health_rx > .5 or not mode_allowed(self.fsm, mode, requested)):
@@ -264,9 +432,7 @@ class Controller:
             raise ValueError('需无故障的 IDLE 成员和新鲜读数。转动中使能请先确认已进入调试模式')
         if motor_id in self.deadlines or motor_id in self.stopping:
             raise ValueError('该电机已有请求，须等待停机确认')
-        duration = float(duration)
-        if not math.isfinite(duration) or not 1 <= duration <= 60:
-            raise ValueError('本次使能时长必须为 1–60 秒；到时自动请求该电机停机')
+        duration = enable_seconds(duration)
         self.deadlines[motor_id] = now + duration
         self.send(ENABLE, bytes([motor_id]), motor_id, now)
 
@@ -343,6 +509,43 @@ class Controller:
                 text += f' · 估算力矩 {effort} mN·m'
             self.events.append(('diagnostic', text))
             return
+        elif kind == ACTIVITY_REPORT:
+            if len(data) != ACTIVITY_DATA.size:
+                return
+            idle, rx, tx, invalid, gaps, errors, peak, tec, rec, lec, flags = ACTIVITY_DATA.unpack(data)
+            if ((peak > 1000 and peak != 0xffff) or rec > 127 or lec > 6 or
+                    flags & ~(ACTIVITY_DMA_FAULT | ACTIVITY_CEL_SATURATED)):
+                return
+            self.events.append(('activity', dict(stamp=stamp, idle=idle, rx=rx, tx=tx,
+                invalid=invalid, gaps=gaps, errors=errors, peak=None if peak == 0xffff else peak / 10,
+                tec=tec, rec=rec, lec=lec, flags=flags)))
+            return  # Independent diagnostics must not extend any lease.
+        elif kind in (RATE_REPORT, DUAL_RATE_REPORT):
+            members = ALL_MASK if kind == DUAL_RATE_REPORT else CAN2_MASK
+            count = 2 if members == ALL_MASK else 1
+            if (not self.fsm or self.fsm['members'] != members or len(data) != count * RATE_DATA.size):
+                return
+            reports = list(RATE_DATA.iter_unpack(data))
+            # Recognize legacy readbacks too. Reject a malformed pair as a whole.
+            if any(not 100 <= a[0] <= 500 or a[1] & ~CAN2_MASK for a in reports):
+                return
+            for bus, a in enumerate(reports, 2):
+                self.events.append(('rate', dict(bus=bus, stamp=stamp, hz=a[0], waiting=a[1],
+                    missed=a[2], deferred=a[3], gap_us=a[4], late_us=a[5],
+                    sent=a[6:13], rx=a[13:])))
+            return
+        elif kind == KD_REPORT:
+            if len(data) != KD_DATA.size:
+                return
+            milli, = KD_DATA.unpack(data)
+            if milli > 800 or milli % 50:
+                return
+            self.kd_rx = now
+            self.events.append(('kd', milli))
+            req = self.kd_request
+            if req and req.accepted and req.value == milli:
+                self.finish_kd(f'板端已确认整组阻尼 Kd = {milli/1000:.2f}，复位后恢复 0.60。')
+            return  # A preset report is not a motor feedback or control heartbeat.
         elif kind == NODE:
             n = decode_node(data, stamp, now)
             self.nodes[n['id']] = n
@@ -361,7 +564,9 @@ class Controller:
                             fault=fault, members=members, acks=acks, stopped=stopped, rc_owns_modes=bool(flags & 2))
             self.events.append(('fsm', self.fsm))
             if destination == DAMPING:
-                self.retire_debug()
+                self.retire_controls()
+            elif destination == STANDBY and flags & 2 and (pending or stopped):
+                self.retire_controls(disarming=True)
             req = self.mode_request
             if state == 4 and not self.latched:
                 if self.owns:
@@ -394,8 +599,15 @@ class Controller:
             if len(data) != 3:
                 raise ValueError('Robot14 ACK 长度不匹配')
             cmd, rejected, motor_id = data
-            if rejected == ACK_RETIRED and cmd in (ENABLE, SET, DISABLE):
-                self.retire_debug()
+            if cmd == SET_KD:
+                if self.kd_request and stamp == self.kd_request.seq:
+                    if rejected:
+                        self.finish_kd('板端拒绝修改 Kd，请检查零力矩待机状态和全组反馈。')
+                    else:
+                        self.kd_request.accepted = True
+                return
+            if rejected == ACK_RETIRED and cmd in (ENABLE, SET, DISABLE, KEEP_DAMPING):
+                self.retire_controls(disarming=cmd == KEEP_DAMPING)
                 return
             if cmd in (MODE, KEEP_DAMPING):
                 self.last_rx = now
@@ -437,6 +649,8 @@ class Controller:
         self.last_rx = now
 
     def step(self, now):
+        if self.kd_request and now - self.kd_request.sent > .8:
+            self.finish_kd('Kd 应答或回读超时，请核对板端设定值。')
         if self.token and now-self.last_rx > 1.0:
             raise OSError('板端遥测中断超过1秒，连接关闭；禁止自动恢复旧目标')
         if self.owns and now-self.ui_ms > .2:
@@ -617,6 +831,7 @@ class Worker:
                             for mid, why in skipped:
                                 core.events.append(('message', f'ID{mid} 未入队：{why}'))
                         elif a.name == 'apply': core.apply(*a.args, now)
+                        elif a.name == 'kd': core.set_kd(*a.args, now)
                         elif a.name == 'mode': core.request_mode(*a.args, now)
                         elif a.name == 'disable': core.disable(*a.args, now)
                         elif a.name == 'select' and core.token: core.send(SELECT, bytes([a.args[0]]))

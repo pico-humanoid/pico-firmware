@@ -78,6 +78,8 @@ if(NOT PICO_RC_CH5_PIN MATCHES "^PA[01]$")
     message(FATAL_ERROR "PICO_RC_CH5_PIN must be PA0 or PA1")
 endif()
 target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE RC_CH5_${PICO_RC_CH5_PIN}=1)
+option(PICO_LEDS_ACTIVE_LOW "Active-low baseboard LEDs on PB1 and PB2 (PA5 is unchanged)" OFF)
+target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE PICO_LEDS_ACTIVE_LOW=$<BOOL:${PICO_LEDS_ACTIVE_LOW}>)
 target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE App)
 
 if(PICO_APP STREQUAL "RcBench")

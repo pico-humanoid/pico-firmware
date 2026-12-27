@@ -1,5 +1,5 @@
-/* TIM2 is dedicated to receiver input. This repository's HAL omits TIM;
- * use CMSIS registers as for its independent TIM6 timebase. */
+/* TIM2 CH1/2 capture the receiver. RobotComm uses CH3 as an internal
+ * compare on this same free-running 1 MHz counter, with no GPIO output. */
 #include "Peripheral/rc_capture.h"
 #include "main.h"
 #if defined(RC_CH5_PA0) && !defined(RC_CH5_PA1)

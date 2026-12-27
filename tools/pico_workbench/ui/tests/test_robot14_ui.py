@@ -29,9 +29,104 @@ class Robot14UiTests(unittest.TestCase):
             bus,model_name=model.topology(mid)
             self.assertEqual(values[:3],(str(mid),f'CAN{bus}',model_name))
         self.assertIsNone(p.worker)
-        self.assertFalse(p.operator.get())
-        for button in (p.enable_button,p.enable_all_button,p.apply_button,p.disable_button,p.stop_button,*p.mode_buttons.values()):
+        for button in (p.kd_apply,p.enable_button,p.enable_all_button,p.apply_button,p.disable_button,p.stop_button,*p.mode_buttons.values()):
             self.assertEqual(str(button['state']),'disabled')
+
+    def test_rate_tab_is_read_only_and_expires(self):
+        p = self.panel
+        p.worker = Mock(events=queue.Queue())
+        p.connected = True
+        core = model.Controller(0)
+        core.token = 123
+        for frame in [fsm(model.DEBUG,rc=True), *(node(i,11) for i in range(1,8))]:
+            core.receive(frame, time.monotonic())
+        for k, v in core.events: p.event(k, v)
+        for stamp, frames in ((800, 0), (1800, 2100)):
+            p.event('rate', dict(bus=2, hz=300, stamp=stamp, missed=0, deferred=0, gap_us=3400, rx=[frames//7]*7))
+            p.event('activity', dict(stamp=stamp, idle=16000 if frames else 0, tx=12000 if frames else 0,
+                rx=12000 if frames else 0, flags=0, gaps=0, invalid=0, peak=85.7, tec=2, rec=0, errors=3, lec=5))
+            p.event('state', dict(stamp=stamp, can=[(0,)*5, (frames,frames,0,0,0), (0,)*5],
+                latched=False, rejected=0, overruns=0, bad_frames=0, bms_valid=0, power_valid=0))
+        p.window.after_cancel(p.timer)
+        p.poll()
+        self.assertIn('60.6%', p.rate_tabs[2].text.get())
+        self.assertIn('硬件采样 60.0%', p.rate_tabs[2].text.get())
+        self.assertIn('85.7%', p.rate_tabs[2].text.get())
+        self.assertIn('40000 点', p.rate_tabs[2].text.get())
+        tab = p.rate_tabs[2]
+        self.assertIn('300.0', tab.text.get())
+        self.assertIn('300 Hz/台 · 只读', tab.status.get())
+        self.assertFalse(hasattr(tab, 'apply') or hasattr(tab, 'hz'))
+        p.worker.submit.assert_not_called()
+        tab.received -= 1
+        p.update_rate(time.monotonic())
+        self.assertNotIn('300 Hz', tab.status.get())
+
+    def test_idle_activity_needs_no_rate_or_control_and_expires(self):
+        p = self.panel
+        p.connected = True
+        for stamp in (0, 200):
+            p.event('activity', dict(stamp=stamp, idle=stamp*38, tx=stamp, rx=stamp, flags=0,
+                                     gaps=0, invalid=0, peak=6.2, tec=0, rec=0, errors=0, lec=0))
+            p.event('state', dict(stamp=stamp, can=[(0,)*5, (stamp//5,stamp//5,0,0,0), (0,)*5],
+                latched=False, rejected=0, overruns=0, bad_frames=0, bms_valid=0, power_valid=0))
+        self.assertIn('硬件采样 5.0%', p.rate_tabs[2].text.get())
+        self.assertIn('200 帧/s', p.rate_tabs[2].text.get())
+        self.assertFalse(hasattr(p.rate_tabs[2], 'apply'))
+        p.event('state', dict(p.health, stamp=400))
+        self.assertIn('未收到', p.rate_tabs[2].text.get())
+        self.assertNotIn('5.0%', p.rate_tabs[2].text.get())
+        p.update_rate(time.monotonic() + 1)
+        self.assertFalse(p.rate_tabs[2].samples)
+        self.assertEqual(p.rate_tabs[2].text.get(), '等待 CAN2 计数')
+
+    def test_fsm14_shows_activity_without_waiting_for_fsm7_rate(self):
+        p = self.panel
+        p.connected = True
+        p.fsm = dict(members=0x3fff, state='ZERO_TORQUE', pending=False)
+        p.update_rate(time.monotonic())
+        self.assertIn('FSM14', p.rate_tabs[2].status.get())
+        self.assertFalse(hasattr(p.rate_tabs[2], 'apply'))
+
+    def test_fsm14_damping_independent_measurement_windows(self):
+        p = self.panel
+        p.worker = Mock(events=queue.Queue())
+        p.connected = True
+        c = model.Controller(0)
+        c.token = 123
+        for frame in [fsm(model.DAMPING, members=model.ALL_MASK), *(node(i, 11, command=(0,0,0,0,600))
+                      for i in range(1,15))]:
+            c.receive(frame, time.monotonic())
+        for kind, value in c.events: p.event(kind, value)
+        can2, can3 = p.rate_tabs.values()
+        def publish(stamp):
+            dt = (stamp - 100) / 1000
+            for bus, measured in [(2, 300), (3, 298)]:
+                p.event('rate', dict(bus=bus, stamp=stamp, hz=300, missed=0,
+                                     deferred=0, gap_us=4200, rx=[round(dt * measured)] * 7))
+            can = [(0,)*5, (round(2100 * dt),)*2 + (0,)*3, (round(2086 * dt),)*2 + (0,)*3]
+            p.event('state', dict(stamp=stamp, can=can, latched=False, rejected=0,
+                overruns=0, bad_frames=0, bms_valid=0, power_valid=0))
+            p.update_rate(time.monotonic())
+
+        publish(100)
+        publish(1100)
+        self.assertIn('ID 1–7', can2.text.get())
+        self.assertIn('300.0', can2.text.get())
+        self.assertIn('ID 8–14', can3.text.get())
+        self.assertIn('298.0', can3.text.get())
+        self.assertIn('2086 帧/s', can3.text.get())
+        for tab in (can2, can3):
+            self.assertIn('300 Hz/台 · 只读', tab.status.get())
+            self.assertIn('帧长估算范围', tab.text.get())
+            self.assertNotIn('零目标估算', tab.text.get())
+        p.nodes[14]['phase'] = 'IDLE'
+        publish(1300)
+        self.assertEqual((len(can2.samples), len(can3.samples)), (3, 1))
+        p.worker.submit.assert_not_called()
+        p.event('closed', 'done')
+        self.assertEqual(str(can3.tabs.tab(can3, 'state')), 'disabled')
+        self.assertFalse(can2.samples or can3.samples)
 
     def test_group_buttons_follow_board_and_confirm_damping(self):
         p = self.panel
@@ -52,11 +147,10 @@ class Robot14UiTests(unittest.TestCase):
         self.assertFalse(p.mode_buttons[model.STANDBY].instate(['disabled']))
         self.assertEqual(str(p.stop_button['state']), 'normal')
         publish(fsm()); refresh()
-        with patch('robot14_tuning.messagebox.showwarning') as warn:
-            p.mode_buttons[model.DAMPING].invoke(); warn.assert_called_once()
-        p.operator.set(True)
-        with patch('robot14_tuning.messagebox.askyesno',return_value=False):
+        with patch('robot14_tuning.messagebox.askyesno',return_value=False) as ask:
             p.mode_buttons[model.DAMPING].invoke()
+            ask.assert_called_once()
+            self.assertIn('独立急停', ask.call_args.args[1])
         p.worker.submit.assert_not_called()
         with patch('robot14_tuning.messagebox.askyesno',return_value=True):
             p.mode_buttons[model.DAMPING].invoke()
@@ -69,6 +163,58 @@ class Robot14UiTests(unittest.TestCase):
         p.fsm_received -= 1; refresh()
         self.assertTrue(all(b.instate(['disabled']) for b in p.mode_buttons.values()))
         self.assertIn('过期',p.fsm_text.get())
+
+    def test_group_kd_draft_rc_standby_and_confirmation(self):
+        p = self.panel
+        p.worker = Mock(events=queue.Queue())
+        p.connected = True
+        c = model.Controller(0)
+        c.token = 123
+        def refresh(*frames):
+            for frame in frames:
+                c.receive(frame, time.monotonic())
+            for event in c.events:
+                p.event(*event)
+            c.events.clear()
+            p.window.after_cancel(p.timer)
+            p.poll()
+        refresh(state(), fsm(rc=True), *(node(i) for i in range(1, 8)))
+        self.assertTrue(p.kd_apply.instate(['disabled']))
+        p.event('kd', 450)
+        p.nodes[7]['v'] = .7
+        refresh()
+        self.assertTrue(p.kd_apply.instate(['!disabled']))
+        self.assertTrue(p.mode_buttons[model.DAMPING].instate(['disabled']))
+        self.assertEqual(p.kd_slider.get(), .45)
+        p.kd_slider.set(.30)
+        p.event('kd', 450)
+        refresh()
+        self.assertIn('未应用', p.kd_status.get())
+        p.worker.submit.assert_not_called()
+        p.kd_apply.invoke()
+        p.worker.submit.assert_called_once_with('kd', 300)
+        p.event('kd_pending', 300)
+        refresh(fsm())
+        self.assertTrue(p.kd_apply.instate(['disabled']))
+        self.assertTrue(p.mode_buttons[model.DAMPING].instate(['disabled']))
+        p.event('kd_pending', None)
+        p.event('kd', 300)
+        refresh(fsm(model.DEBUG))
+        self.assertTrue(p.kd_apply.instate(['disabled']))
+        p.kd_received -= 1
+        refresh(fsm())
+        self.assertTrue(p.kd_apply.instate(['disabled']))
+        p.event('kd', 0)
+        refresh()
+        self.assertIn('无阻尼力矩', p.kd_status.get())
+        with patch('robot14_tuning.messagebox.askyesno', return_value=False) as ask:
+            p.mode_buttons[model.DAMPING].invoke()
+            self.assertIn('无阻尼力矩', ask.call_args.args[1])
+            self.assertIn('滑块值未应用', ask.call_args.args[1])
+        p.event('closed', '断开')
+        refresh()
+        self.assertTrue(p.kd_apply.instate(['disabled']))
+        self.assertIsNone(p.kd_milli)
 
     def test_edit_and_selection_do_not_apply(self):
         p=self.panel;p.worker=Mock();p.connected=True
@@ -89,11 +235,23 @@ class Robot14UiTests(unittest.TestCase):
         p.draw(now)
         self.assertTrue(p.scope.find_all())
 
-    def test_enable_requires_hardware_checkbox(self):
-        p=self.panel;p.worker=Mock()
-        with patch('robot14_tuning.messagebox.showwarning') as warn:
-            p.enable();warn.assert_called_once()
-        self.assertFalse(p.worker.submit.called)
+    def test_enable_requires_one_confirmation_in_same_session(self):
+        p = self.panel
+        p.worker = Mock()
+        p.connected = True
+        with patch('robot14_tuning.messagebox.askyesno', return_value=False) as ask:
+            p.enable()
+            ask.assert_called_once()
+            self.assertEqual(ask.call_args.kwargs['default'], 'no')
+            self.assertIn('独立急停', ask.call_args.args[1])
+            self.assertIn('10 秒', ask.call_args.args[1])
+        p.worker.submit.assert_not_called()
+        def disconnect(*args, **kwargs):
+            p.connected = False
+            return True
+        with patch('robot14_tuning.messagebox.askyesno', side_effect=disconnect):
+            p.enable()
+        p.worker.submit.assert_not_called()
 
     def test_reset_requires_confirmation(self):
         p=self.panel
@@ -107,19 +265,19 @@ class Robot14UiTests(unittest.TestCase):
         th.return_value.start.assert_called_once()
 
     def test_enable_all_requires_safety_and_queues_ready(self):
-        p=self.panel;p.worker=Mock();now=time.monotonic()
+        p=self.panel;p.worker=Mock();p.connected=True;now=time.monotonic()
         for mid in (1,2): p.event('node',model.decode_node(node(mid)[3],100,now))
-        with patch('robot14_tuning.messagebox.showwarning') as warn:
-            p.enable_all();warn.assert_called_once()
+        with patch('robot14_tuning.messagebox.askyesno', return_value=False) as ask:
+            p.enable_all();ask.assert_called_once()
+            self.assertIn('独立急停', ask.call_args.args[1])
         self.assertFalse(p.worker.submit.called)
-        p.operator.set(True)
         with patch('robot14_tuning.messagebox.askyesno',return_value=True) as ask:
             p.enable_all()
         self.assertIn('ID1',ask.call_args.args[1]);self.assertIn('ID2',ask.call_args.args[1])
         p.worker.submit.assert_called_once_with('enable_all',[1,2],10.0)
 
     def test_explicit_confirmation_zero_enable(self):
-        p=self.panel;p.worker=Mock();p.operator.set(True);p.motor.set('14')
+        p=self.panel;p.worker=Mock();p.connected=True;p.motor.set('14')
         with patch('robot14_tuning.messagebox.askyesno',return_value=True) as ask:
             p.enable();self.assertIn('CAN3 / RS10P / ID14',ask.call_args.args[1])
         p.worker.submit.assert_called_once_with('enable',14,10.0)
@@ -128,7 +286,6 @@ class Robot14UiTests(unittest.TestCase):
         p = self.panel
         p.worker = Mock(events=queue.Queue())
         p.connected = True
-        p.operator.set(True)
         c = model.Controller(0)
         c.token = 123
         c.receive(state(), time.monotonic())

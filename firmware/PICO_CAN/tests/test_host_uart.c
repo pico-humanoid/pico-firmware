@@ -1,6 +1,10 @@
+#include "Application/feedback_clock.h"
+#include "Application/robot_app.h"
 #include "Communicate/host_uart.h"
 #include "Communicate/pico_mcu.h"
 #include "usart.h"
+#include "cmsis_os2.h"
+#include <setjmp.h>
 #include <assert.h>
 #include <string.h>
 
@@ -56,6 +60,63 @@ static void receive(unsigned count, unsigned first) {
   }
 }
 
+/* Run the real HostComm task, encoder and DMA transport with simulated
+   1 ms wakes. The publication clock also crosses uint32_t wrap. */
+static jmp_buf done;
+static FeedbackClock publish;
+static uint32_t start, frames, polls, last_tx;
+static unsigned axes;
+void Robot_HostTransportFault(void) { assert(false); }
+void Robot_SubmitHostBatch(const RobotHostBatch *batch) {
+  (void)batch;
+  assert(false);
+}
+bool Robot_ReadSnapshot(RobotSnapshot *s, uint32_t *sequence) {
+  assert(sequence && tick - start == ++polls);
+  if (!FeedbackClock_Due(&publish, tick)) return false;
+  assert(!FeedbackClock_Due(&publish, tick));
+  assert(*sequence == (polls * 300U / 1000U) - 1U);
+  ++*sequence;
+  s->network.fsm.required = (1U << axes) - 1U;
+  for (unsigned i = 0; i < axes; ++i) {
+    s->network.motors[i].feedback_seen = true;
+    s->network.motors[i].feedback_ms = tick;
+  }
+  return true;
+}
+
+void osDelay(uint32_t ticks) {
+  assert(ticks == 1);
+  if (tx_size) {
+    assert(tx_size == 37U + axes * 8U);
+    assert((((unsigned)tx_buffer[1] << 8) | tx_buffer[2]) == (0x8000U | frames));
+    uint32_t gap = tick - last_tx;
+    if (polls == 1007) assert(gap == 7); /* DMA busy at tick 1004. */
+    else assert(gap == 3 || gap == 4);
+    last_tx = tick;
+    ++frames;
+    tx_size = 0;
+  }
+  assert(frames == polls * 300U / 1000U - (polls >= 1004));
+  if (polls == 1010) longjmp(done, 1);
+  ++tick;
+  huart1.gState = polls == 1003 ? HAL_UART_STATE_BUSY_TX : HAL_UART_STATE_READY;
+}
+static void host_feedback(unsigned motors) {
+  axes = motors;
+  start = last_tx = UINT32_MAX - 500U;
+  tick = start + 1U;
+  frames = polls = tx_size = 0;
+  huart1.gState = HAL_UART_STATE_READY;
+  publish = (FeedbackClock){.last_ms = start};
+  if (setjmp(done) == 0) RobotHost_Task(NULL);
+  assert(frames == 302);
+  /* When several publications are missed, publish only one fresh sample. */
+  tick += 1010;
+  assert(FeedbackClock_Due(&publish, tick) && !FeedbackClock_Due(&publish, tick));
+  assert(!FeedbackClock_Due(&publish, tick + 3) && FeedbackClock_Due(&publish, tick + 4));
+}
+
 int main(void) {
   uint8_t data[HOST_RX_SIZE];
   unsigned count;
@@ -100,5 +161,7 @@ int main(void) {
   receive(1, 91);
   assert(HostUart_Read(data, &count, &arrival) && count == 1 && data[0] == 91);
   assert(HostUart_Write(frame, sizeof(frame)) && tx_buffer[0] == 9);
+  host_feedback(7);
+  host_feedback(14);
   return 0;
 }

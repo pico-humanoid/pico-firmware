@@ -50,8 +50,16 @@ int main(void) {
   HAL_UART_ErrorCallback(&hlpuart1);
   assert(RobotUart_TakeFault() && aborts == 1);
   uint8_t p[16] = {'R', '4', 1, R14_NODE};
-  for (unsigned i = 0; i < 10; i++)
+  for (unsigned i = 0; i < 9; i++)
     assert(RobotUart_Write(NULL, p, 16));
+  p[3] = R14_DUAL_RATE;
+  assert(!RobotUart_Write(NULL, p, 16));
+  p[3] = R14_RATE;
+  assert(!RobotUart_Write(NULL, p, 16));
+  p[3] = R14_CAN_ACTIVITY;
+  assert(!RobotUart_Write(NULL, p, 16));
+  p[3] = R14_STATE;
+  assert(RobotUart_Write(NULL, p, 16));
   assert(!RobotUart_Write(NULL, p, 16));
   p[3] = R14_ACK;
   for (unsigned i = 0; i < 5; i++)

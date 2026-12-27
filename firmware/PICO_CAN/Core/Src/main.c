@@ -24,6 +24,7 @@
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
+#include "board_signals.h"
 #if defined(PICO_RC_BENCH)
 #include "rc_bench.h"
 #elif defined(PICO_ROBOT14)
@@ -197,6 +198,9 @@ void Error_Handler(void)
   /* USER CODE BEGIN Error_Handler_Debug */
   /* User can add his own implementation to report the HAL error return state */
   __disable_irq();
+  /* A fatal HAL failure can precede GPIO setup and leave the tick unavailable. */
+  MX_GPIO_Init();
+  BoardLeds_Write(false, true);
   while (1)
   {
   }

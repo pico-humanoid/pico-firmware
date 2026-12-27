@@ -1,8 +1,10 @@
 /* Compile the real three-bus transport against deterministic HAL fakes. */
 #include "Communicate/robot_can.h"
+#include "fdcan.h"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
+FakeTimer fake_timer;
 FDCAN_GlobalTypeDef fake_fdcan1, fake_fdcan2, fake_fdcan3;
 FDCAN_HandleTypeDef hfdcan1 = {.Instance = FDCAN1},
                     hfdcan2 = {.Instance = FDCAN2},
@@ -143,9 +145,10 @@ int main(void) {
   rx_bus = 1;
   queued = 1;
   now = 32;
+  fake_timer.CNT = 32456;
   HAL_FDCAN_RxFifo0Callback(&hfdcan2, FDCAN_IT_RX_FIFO0_NEW_MESSAGE);
   assert(!RobotCan_Receive(1, &out) && !RobotCan_Receive(3, &out));
-  assert(RobotCan_Receive(2, &out) && out.timestamp_ms == 32 &&
+  assert(RobotCan_Receive(2, &out) && out.timestamp_ms == 32 && out.timestamp_us == 32456 &&
          out.data[0] == 42 && out.extended);
   queued = 64;
   HAL_FDCAN_RxFifo0Callback(&hfdcan2, FDCAN_IT_RX_FIFO0_NEW_MESSAGE |

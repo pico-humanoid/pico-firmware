@@ -5,10 +5,14 @@ Release) link this middleware via
 [robot14.cmake](../../../App/robot/robot14.cmake). Both use a 1 kHz tick
 and the same three application tasks (RobotComm, HostComm, Telemetry),
 created in [freertos.c](../../../Core/Src/freertos.c). `RcBench` runs
-without FreeRTOS.
+without FreeRTOS. Both robot builds use TIM2 CH3 to wake RobotComm
+between ticks for a fixed 300 Hz schedule per active motor. RobotComm
+publishes three snapshots per ten ticks for HostComm to transmit at
+300 Hz over USART1. HostComm still polls RX DMA every tick. Both builds
+sample CAN2 activity with TIM7 and DMA. These features use the same three tasks.
 
-Offline copy from the user-specified reference project:
-`/home/zjy/27RCfour/EmbeddedProgramming/new_dog2.4_6014/Middlewares/Third_Party/FreeRTOS/Source`.
+The offline source copy comes from
+`new_dog2.4_6014/Middlewares/Third_Party/FreeRTOS/Source`.
 
 - Kernel: FreeRTOS V10.3.1 (see [task.h](Source/include/task.h)), MIT license in `Source/LICENSE`.
 - ARM_CM4F GCC port and heap_4, not the reference H7 port.

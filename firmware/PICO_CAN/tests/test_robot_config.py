@@ -7,6 +7,30 @@ D = dict(line.split('=', 1) for line in (ROOT / 'PICO_CAN.ioc').read_text().spli
          if '=' in line and not line.startswith('#'))
 
 class RobotConfig(unittest.TestCase):
+    def test_can2_activity(self):
+        self.assertIn('TIM7', [D[f'Mcu.IP{i}'] for i in range(int(D['Mcu.IPNb']))])
+        self.assertEqual(D['TIM7.Prescaler'], '0')
+        self.assertEqual(D['TIM7.Period'], '3988')
+        self.assertEqual(D['Dma.RequestsNb'], '3')
+        self.assertEqual(D['Dma.Request2'], 'TIM7_UP')
+        for key, expected in dict(Instance='DMA1_Channel3', Mode='DMA_CIRCULAR',
+                                  Direction='DMA_PERIPH_TO_MEMORY', Priority='DMA_PRIORITY_LOW',
+                                  PeriphInc='DMA_PINC_DISABLE', MemInc='DMA_MINC_ENABLE',
+                                  PeriphDataAlignment='DMA_PDATAALIGN_WORD',
+                                  MemDataAlignment='DMA_MDATAALIGN_WORD').items():
+            self.assertEqual(D['Dma.TIM7_UP.2.' + key], expected)
+        self.assertNotIn('NVIC.DMA1_Channel3_IRQn', D)
+
+    def test_signal_pins(self):
+        pins = [D[f'Mcu.Pin{i}'] for i in range(int(D['Mcu.PinsNb']))]
+        self.assertEqual(len(pins), len(set(pins)))
+        for pin in ('PA5', 'PB0', 'PB1', 'PB2'):
+            self.assertIn(pin, pins)
+            self.assertEqual(D[pin + '.Signal'], 'GPIO_Output')
+        self.assertEqual(D['PB0.GPIO_Label'], 'BUZZER')
+        self.assertEqual(D['PB1.GPIO_Label'], 'LED_G')
+        self.assertEqual(D['PB2.GPIO_Label'], 'LED_R')
+
     def test_clock_and_baud(self):
         self.assertEqual(D['RCC.PWR_Regulator_Voltage_Scale'], 'PWR_REGULATOR_VOLTAGE_SCALE1_BOOST')
         self.assertEqual(D['RCC.PLLM'], 'RCC_PLLM_DIV4')

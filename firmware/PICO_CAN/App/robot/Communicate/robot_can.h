@@ -1,6 +1,5 @@
 #ifndef ROBOT_CAN_H
 #define ROBOT_CAN_H
-#include "fdcan.h"
 #include "protocol/can_frame.h"
 typedef struct {
   uint32_t tx_submitted, tx_done, tx_expired, rx_received, rx_dropped,

@@ -19,6 +19,8 @@ const RsMotorConfig *RsMotor_Find(uint8_t bus, uint8_t id);
 CanFrame RsMotor_Read(uint8_t id, uint16_t index);
 CanFrame RsMotor_Simple(uint8_t id, uint8_t type);
 CanFrame RsMotor_WriteU32(uint8_t id, uint16_t index, uint32_t value);
+bool RsMotor_CommandValid(const RsCommand *command);
+float RsMotor_EstimatedEffort(const RsCommand *command, const RsFeedback *feedback);
 bool RsMotor_Command(const RsMotorConfig *motor, const RsCommand *command,
                      CanFrame *frame);
 bool RsMotor_Feedback(const RsMotorConfig *motor, const CanFrame *frame,

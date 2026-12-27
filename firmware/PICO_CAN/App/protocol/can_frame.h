@@ -11,6 +11,7 @@ typedef struct {
     bool remote;
     uint8_t dlc;
     uint8_t data[8];
+    uint32_t timestamp_us; /* RX interrupt timestamp for motor bus timing, not transmitted. */
 } CanFrame;
 
 typedef enum { PROTOCOL_IGNORED, PROTOCOL_INVALID, PROTOCOL_OK } ProtocolResult;

@@ -44,15 +44,19 @@ static void be16(uint8_t *p, uint16_t n) {
 static float decode(const uint8_t *p, float low, float high) {
   return (float)(((uint16_t)p[0] << 8) | p[1]) * (high - low) / 65535.0f + low;
 }
-bool RsMotor_Command(const RsMotorConfig *m, const RsCommand *c, CanFrame *f) {
-  if (!m || !c || !f || !RsMotor_Find(m->bus, m->id))
-    return false;
+bool RsMotor_CommandValid(const RsCommand *c) {
   /* Conservative commissioning caps, NOT rated limits. No silent NaN/clamp. */
-  if (!isfinite(c->position) || !isfinite(c->velocity) ||
-      !isfinite(c->torque) || !isfinite(c->kp) || !isfinite(c->kd) ||
-      fabsf(c->position) > 12.57f || fabsf(c->velocity) > 1.0f ||
-      fabsf(c->torque) > 1.0f || c->kp < 0 || c->kp > 5 || c->kd < 0 ||
-      c->kd > 1)
+  return c && isfinite(c->position) && isfinite(c->velocity) && isfinite(c->torque) &&
+         isfinite(c->kp) && isfinite(c->kd) && fabsf(c->position) <= 12.57f &&
+         fabsf(c->velocity) <= 1.0f && fabsf(c->torque) <= 1.0f &&
+         c->kp >= 0 && c->kp <= 5 && c->kd >= 0 && c->kd <= 1;
+}
+float RsMotor_EstimatedEffort(const RsCommand *c, const RsFeedback *fb) {
+  return fabsf(c->torque) + c->kp * fabsf(c->position - fb->position) +
+         c->kd * fabsf(c->velocity - fb->velocity);
+}
+bool RsMotor_Command(const RsMotorConfig *m, const RsCommand *c, CanFrame *f) {
+  if (!m || !f || !RsMotor_Find(m->bus, m->id) || !RsMotor_CommandValid(c))
     return false;
   float v = m->model == RS_MODEL_00 ? 33.0f : 13.0f,
         t = m->model == RS_MODEL_00 ? 14.0f : 42.0f;

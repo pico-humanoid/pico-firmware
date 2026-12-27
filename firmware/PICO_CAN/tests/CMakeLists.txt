@@ -38,8 +38,12 @@ target_include_directories(test_robot_can PRIVATE robot_fakes ../Core/Inc ${APP}
 target_compile_definitions(test_robot_can PRIVATE PICO_TEST_CAN2=1)
 add_test(NAME robot14_three_bus_transport_rings_deadlines_and_busoff COMMAND test_robot_can)
 
+add_executable(test_can_activity test_can_activity.c)
+target_include_directories(test_can_activity PRIVATE activity_fakes ${APP}/robot)
+add_test(NAME robot14_can2_dma_wrap_peak_gaps_and_errors COMMAND test_can_activity)
+
 add_executable(test_robot_routing test_can_routing.c ../Core/Src/fdcan.c ../Core/Src/stm32g4xx_it.c)
-target_include_directories(test_robot_routing PRIVATE fakes ../Core/Inc)
+target_include_directories(test_robot_routing PRIVATE fakes ../Core/Inc ${APP}/robot)
 target_compile_definitions(test_robot_routing PRIVATE PICO_TEST_CAN2=1 PICO_ROBOT14=1)
 add_test(NAME robot14_production_pins_timing_irq_and_shared_clock COMMAND test_robot_routing)
 add_test(NAME robot14_cubemx_clock_pins_and_rtos_invariants
@@ -53,7 +57,8 @@ add_executable(test_robot_uart test_robot_uart.c ${APP}/robot/Communicate/robot_
 target_include_directories(test_robot_uart PRIVATE uart_fakes ${APP} ${APP}/robot)
 add_test(NAME robot14_uart_ring_overflow_repair_and_tx_reserve COMMAND test_robot_uart)
 
-add_executable(test_host_uart test_host_uart.c ${APP}/robot/Communicate/host_uart.c)
+add_executable(test_host_uart test_host_uart.c ${APP}/robot/Communicate/host_uart.c
+    ${APP}/robot/Application/host_comm.c ${APP}/robot/Communicate/pico_mcu.c)
 target_include_directories(test_host_uart PRIVATE host_uart_fakes ${APP} ${APP}/robot)
 add_test(NAME robot14_host_dma_wrap_fault_recovery_and_tx_lifetime COMMAND test_host_uart)
 
@@ -79,6 +84,14 @@ endforeach()
 
 add_executable(test_rc_bench test_rc_bench.c ${APP}/rc_bench.c ${APP}/board_fsm.c
     ${APP}/robot/Modules/rc_switch.c ${APP}/robot/Modules/motor_network.c ${APP}/robot/Peripheral/rs_motor.c)
-target_include_directories(test_rc_bench PRIVATE board_fsm_fakes ${APP} ${APP}/robot)
+target_include_directories(test_rc_bench PRIVATE board_fsm_fakes ../Core/Inc ${APP} ${APP}/robot)
 target_link_libraries(test_rc_bench PRIVATE device_protocols)
 add_test(NAME rc_bench_no_motors_ch5_led_uart_and_loss COMMAND test_rc_bench)
+
+foreach(active_low 0 1)
+    set(signals test_signals_${active_low})
+    add_executable(${signals} test_signals.c ${APP}/board_fsm.c ../Core/Src/gpio.c)
+    target_include_directories(${signals} PRIVATE board_fsm_fakes ../Core/Inc ${APP})
+    target_compile_definitions(${signals} PRIVATE PICO_LEDS_ACTIVE_LOW=${active_low})
+    add_test(NAME board_leds_active_low_${active_low} COMMAND ${signals})
+endforeach()

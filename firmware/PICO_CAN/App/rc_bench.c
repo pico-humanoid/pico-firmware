@@ -1,10 +1,12 @@
 /* Standalone receiver bench. No CAN initialization, driver or TX scheduler. */
 #include "rc_bench.h"
+#include "board_signals.h"
 #include "Peripheral/rc_capture.h"
 #include "usart.h"
 #include <stdio.h>
 
 static MotorNetwork network;
+static BoardSignals signals;
 static RcSwitch rc;
 static uint32_t last_report;
 static const char *last_state;
@@ -14,6 +16,7 @@ void RcBench_Init(void) {
   MotorNetwork_Init(&network, now, 1);
   BoardFsm_Step(&network.fsm, now, 1); /* One virtual, stationary member. */
   rc = (RcSwitch){.need_low = true};
+  signals = (BoardSignals){0};
   last_state = NULL;
   RcCapture_Start();
 }
@@ -32,11 +35,12 @@ void RcBench_Step(void) {
     network.disarm_confirmed = network.fsm.state == BOARD_FSM_ZERO_TORQUE;
   }
   bool fresh = p.sequence && now - p.at_ms <= 30;
-  bool led = network.rc_owns_modes && BoardFsm_LedOn(&network.fsm, now);
-  HAL_GPIO_WritePin(GPIOA, GPIO_PIN_5, led ? GPIO_PIN_SET : GPIO_PIN_RESET);
+  BoardSignal signal = network.rc_owns_modes ? SIGNAL_FSM :
+      !fresh ? SIGNAL_NO_RC : !rc.count ? SIGNAL_INVALID_PWM : SIGNAL_WAIT_LOW;
+  BoardSignals_Update(&signals, &network.fsm, signal, now);
   const char *state = network.fault_latched ? "FAULT_LOCKED" :
-      network.rc_owns_modes ? BoardFsm_ModeName(network.fsm.state) :
-      !fresh ? "NO_SIGNAL" : !rc.count ? "INVALID_PWM" : "WAIT_LOW";
+      signal == SIGNAL_FSM ? BoardFsm_ModeName(network.fsm.state) :
+      signal == SIGNAL_NO_RC ? "NO_SIGNAL" : signal == SIGNAL_INVALID_PWM ? "INVALID_PWM" : "WAIT_LOW";
   if (state == last_state && now - last_report < 250) return;
   last_state = state;
   last_report = now;

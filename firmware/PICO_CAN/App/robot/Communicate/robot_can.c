@@ -1,4 +1,5 @@
 #include "Communicate/robot_can.h"
+#include "fdcan.h"
 #include "System/robot_config.h"
 #include <string.h>
 #define RX_SIZE 64U
@@ -15,9 +16,7 @@ typedef struct {
   uint32_t activate_expired; /* tx_expired captured when the bus went active. */
 } RobotBus;
 static RobotBus buses[3];
-/* Logical bus 1 is the BMS/power reader, 2/3 are motor buses. A diagnostic
-   build can swap the two physical FDCAN instances while keeping the logical
-   topology (and therefore the host protocol) unchanged. */
+/* CAN1 reads the BMS and power board. CAN2 and CAN3 serve the two motor groups. */
 static FDCAN_HandleTypeDef *bus_hal(unsigned index) {
   static FDCAN_HandleTypeDef *const map[3] = {&hfdcan1, &hfdcan2, &hfdcan3};
   return map[index];
@@ -212,6 +211,7 @@ void HAL_FDCAN_RxFifo0Callback(FDCAN_HandleTypeDef *h, uint32_t flags) {
     }
     CanFrame f = {.id = rh.Identifier,
                   .timestamp_ms = HAL_GetTick(),
+                  .timestamp_us = TIM2->CNT,
                   .extended = rh.IdType == FDCAN_EXTENDED_ID,
                   .dlc = (uint8_t)rh.DataLength};
     if (!CanFrame_IsValid(&f)) {

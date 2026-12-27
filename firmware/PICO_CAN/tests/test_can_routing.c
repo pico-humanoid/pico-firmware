@@ -53,6 +53,8 @@ void HAL_IncTick(void) { }
 #ifdef PICO_ROBOT14
 UART_HandleTypeDef hlpuart1, huart1;
 DMA_HandleTypeDef hdma_usart1_rx, hdma_usart1_tx;
+static unsigned compare_calls;
+void RobotComm_CompareIRQ(void) { ++compare_calls; }
 static UART_HandleTypeDef *uart_irq;
 static DMA_HandleTypeDef *dma_irq;
 void HAL_UART_IRQHandler(UART_HandleTypeDef *uart) { uart_irq = uart; }
@@ -61,6 +63,8 @@ void HAL_DMA_IRQHandler(DMA_HandleTypeDef *dma) { dma_irq = dma; }
 
 int main(void) {
 #ifdef PICO_ROBOT14
+    TIM2_IRQHandler();
+    CHECK(compare_calls == 1);
     USART1_IRQHandler();
     CHECK(uart_irq == &huart1);
     DMA1_Channel1_IRQHandler();

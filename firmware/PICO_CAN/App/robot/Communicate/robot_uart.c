@@ -6,6 +6,7 @@
 #include <string.h>
 #define RX_COUNT 512U
 #define TX_COUNT 16U
+#define TX_TELEMETRY_LIMIT 10U
 typedef struct {
   uint32_t ms;
   uint8_t byte;
@@ -82,8 +83,12 @@ bool RobotUart_Write(void *unused, const uint8_t *bytes, uint16_t size) {
     return false;
   uint32_t p = lock();
   uint16_t used = (tx_head + TX_COUNT - tx_tail) % TX_COUNT;
-  /* Drop stale-able telemetry before it crowds out HELLO/ACK replies. */
-  if (used >= TX_COUNT - 1U || (used >= 10 && bytes[3] >= R14_STATE)) {
+  /* Keep room for HELLO/ACK and the final STATE in a telemetry burst. */
+  bool optional = bytes[3] == R14_RATE || bytes[3] == R14_DUAL_RATE ||
+                  bytes[3] == R14_CAN_ACTIVITY;
+  if (used >= TX_COUNT - 1U ||
+      (used >= TX_TELEMETRY_LIMIT && bytes[3] >= R14_STATE) ||
+      (used >= TX_TELEMETRY_LIMIT - 1U && optional)) {
     unlock(p);
     return false;
   }
