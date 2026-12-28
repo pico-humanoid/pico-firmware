@@ -1,0 +1,5 @@
+Device ID   : 0x469
+Device name : STM32G47x/G48x/G414
+File download complete
+Download verified successfully
+Software reset is performed

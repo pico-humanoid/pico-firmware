@@ -1,0 +1,46 @@
+{
+  "monitor": {
+    "counts": {
+      "command": 0,
+      "local_command": 0,
+      "faults": 0,
+      "status": 110,
+      "joint_states": 98
+    },
+    "bad": 0,
+    "ready": true,
+    "joint": [
+      "can2_id1",
+      "can2_id2",
+      "can2_id4",
+      "can2_id5"
+    ],
+    "state": {
+      "state": "ZERO_TORQUE",
+      "target": "ZERO_TORQUE",
+      "pending": false,
+      "fault": 0,
+      "members": 27,
+      "acks": 27,
+      "stopped": false
+    }
+  },
+  "panel": {
+    "showing": [
+      "1",
+      "2",
+      "4",
+      "5"
+    ],
+    "fsm": {
+      "state": "ZERO_TORQUE",
+      "target": "ZERO_TORQUE",
+      "pending": false,
+      "fault": 0,
+      "members": 27,
+      "acks": 27,
+      "stopped": false
+    },
+    "ros": "ROS 2 已连接  ·  /pico/fsm4"
+  }
+}
