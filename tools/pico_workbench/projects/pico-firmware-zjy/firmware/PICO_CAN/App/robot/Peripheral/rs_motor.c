@@ -45,19 +45,25 @@ static float decode(const uint8_t *p, float low, float high) {
   return (float)(((uint16_t)p[0] << 8) | p[1]) * (high - low) / 65535.0f + low;
 }
 bool RsMotor_Command(const RsMotorConfig *m, const RsCommand *c, CanFrame *f) {
-  if (!m || !c || !f || !RsMotor_Find(m->bus, m->id))
+  if (!m || !c || !f || RsMotor_Find(m->bus, m->id) == NULL ||
+      robot_motor_config[m->id - 1].model != m->model)
     return false;
-  /* Conservative commissioning caps, NOT rated limits. No silent NaN/clamp. */
+  /* The CAN encoding range is independent of the command limit. */
   if (!isfinite(c->position) || !isfinite(c->velocity) ||
       !isfinite(c->torque) || !isfinite(c->kp) || !isfinite(c->kd) ||
-      fabsf(c->position) > 12.57f || fabsf(c->velocity) > 1.0f ||
-      fabsf(c->torque) > 1.0f || c->kp < 0 || c->kp > 5 || c->kd < 0 ||
+      fabsf(c->position) > 12.57f || fabsf(c->velocity) > (m->model == RS_MODEL_00 ? 32.767f : 13.f) ||
+      fabsf(c->torque) > RsMotor_TorqueLimit(m->model) || c->kp < 0 || c->kp > 5 || c->kd < 0 ||
       c->kd > 1)
     return false;
   float v = m->model == RS_MODEL_00 ? 33.0f : 13.0f,
         t = m->model == RS_MODEL_00 ? 14.0f : 42.0f;
   *f = RsMotor_Simple(m->id, 1);
-  f->id = (1UL << 24) | ((uint32_t)encode(c->torque, -t, t) << 8) | m->id;
+  /* Truncation at the negative endpoint could exceed the requested cap.
+     Mirror the largest allowed positive code to get the first legal code. */
+  uint16_t code = encode(c->torque, -t, t);
+  uint16_t minimum = UINT16_MAX - encode(RsMotor_TorqueLimit(m->model), -t, t);
+  if (code < minimum) code = minimum;
+  f->id = (1UL << 24) | ((uint32_t)code << 8) | m->id;
   be16(f->data, encode(c->position, -12.57f, 12.57f));
   be16(f->data + 2, encode(c->velocity, -v, v));
   be16(f->data + 4, encode(c->kp, 0, 500));

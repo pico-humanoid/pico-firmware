@@ -13,14 +13,15 @@ from monitor import Monitor, SOURCES
 
 
 class Tests(unittest.TestCase):
-    group = 3
-    ids = (1, 2, 4)
-    excluded = 5
+    group = 7
+    ids = tuple(range(1, 8))
+    excluded = 8
+    mask = 0x007f
 
     def setUp(self):
-        self.dev = Mock(self.group)
-        self.bridge = Bridge(self.dev,'sim',self.group)
-        self.prefix = f'/pico/sim{self.group}'
+        self.dev = Mock(self.mask)
+        self.bridge = Bridge(self.dev,'sim',self.mask)
+        self.prefix = '/pico/robot14/sim'
         self.client = rclpy.create_node(f'fsm{self.group}_verify')
         self.ex = SingleThreadedExecutor()
         self.ex.add_node(self.bridge)
@@ -32,7 +33,7 @@ class Tests(unittest.TestCase):
         self.client.create_subscription(JointState,self.prefix+'/joint_states',self.joints.append,5)
         self.c = self.bridge.core
         self.wait(lambda:self.pub.get_subscription_count() and self.states and self.states[-1]['ready'] and self.joints)
-        self.assertEqual(self.joints[-1].name,[f'can2_id{i}' for i in self.ids])
+        self.assertEqual(self.joints[-1].name,[f'can{m.topology(i)[0]}_id{i}' for i in self.ids])
 
     def tearDown(self):
         self.bridge.shutdown_link()
@@ -67,6 +68,18 @@ class Tests(unittest.TestCase):
             self.wait(lambda:self.c.nodes[i]['target']==(20,10,100,500,200))
             self.cmd('standby')
             self.wait(lambda:self.c.fsm['stopped'] and not self.c.owns and self.c.nodes[i]['phase']=='IDLE')
+
+    def test_rc_takeover_at_ros_deadline(self):
+        self.cmd('enable',id=1)
+        self.wait(lambda:self.c.nodes[1]['phase']=='ACTIVE')
+        self.dev.mode=m.DAMPING
+        self.dev.targets.clear()
+        self.dev.send(m.ACK,bytes([m.SET,m.ACK_RETIRED,0]))
+        self.bridge.deadline=time.monotonic()-1
+        self.bridge.exchange()
+        self.assertIsNone(self.bridge.active)
+        self.assertFalse(self.c.owns or self.c.latched)
+        self.assertEqual(self.dev.mode,m.DAMPING)
 
     def test_lease(self):
         self.cmd('enable',id=1)
@@ -121,10 +134,12 @@ class Tests(unittest.TestCase):
         root = tk.Tk()
         root.withdraw()
         try:
-            panel = Panel(root,self.client,self.prefix,'sim',self.group)
+            panel = Panel(root,self.client,self.prefix,'sim',self.mask,self.bridge.session)
+            panel.update(String(data=json.dumps(dict(session='another-bridge',active=1))))
+            self.assertFalse(panel.data)
             def ready():
                 root.update()
-                return len(panel.tree.get_children())==self.group
+                return len(panel.tree.get_children())==len(self.ids)
             self.wait(ready)
             panel.send('damping')
             self.wait(lambda:self.c.damping)
@@ -137,7 +152,7 @@ class Tests(unittest.TestCase):
     def test_serial(self):
         master,slave = pty.openpty()
         port = serial_port(os.ttyname(slave))
-        b = Bridge(port,'read',self.group)
+        b = Bridge(port,'read',self.mask)
         try:
             b.tick()
             self.dev.write(os.read(master,4096))
@@ -155,10 +170,6 @@ class Tests(unittest.TestCase):
             os.close(slave)
 
 
-class FourMotorTests(Tests):
-    group = 4
-    ids = (1, 2, 4, 5)
-    excluded = 3
 
     def test_position_feedback_windows(self):
         # Keep the isolated sim topics and in-memory transport. Exercise the
@@ -169,7 +180,7 @@ class FourMotorTests(Tests):
         root.withdraw()
         win = tk.Toplevel(root)
         win.withdraw()
-        panel = Panel(root, self.client, self.prefix, 'control', self.group)
+        panel = Panel(root, self.client, self.prefix, 'control', self.mask, self.bridge.session)
         monitor = Monitor(win, self.client, self.prefix)
         try:
             self.wait(lambda:monitor.counts['status'] and panel.data.get('ready'))
@@ -185,6 +196,14 @@ class FourMotorTests(Tests):
                 return '未跟上' in panel.note.get() and '未跟上' in monitor.summary.cget('text')
             self.wait(detected)
             self.assertEqual(panel.data['position_tracking']['error_mrad'], 15)
+            self.assertEqual(panel.data['position_tracking']['tolerance_rad'], .01)
+            panel.stream = dict(id=1, values=[.006, 0, 0, 5, .8])
+            def in_band():
+                root.update()
+                monitor.render()
+                return '已到位' in panel.note.get() and '已到位' in monitor.summary.cget('text')
+            self.wait(in_band)
+            self.assertTrue(panel.data['position_tracking']['settled'])
             panel.send('standby')
             self.wait(lambda:panel.data['fsm']['stopped'] and not panel.data['position_tracking'])
             self.assertNotIn('未跟上', panel.note.get())
@@ -194,11 +213,11 @@ class FourMotorTests(Tests):
             root.destroy()
 
     def test_wrong_profile(self):
-        self.assertEqual(self.bridge.mask, 0x001B)
+        self.assertEqual(self.bridge.mask, m.member_mask(self.ids))
         self.assertEqual(self.c.nodes[5]['model'], 'RS10P')
-        self.dev.mask = 0x000B
+        self.dev.mask = 0x003F
         self.dev.next = 0
-        with self.assertRaisesRegex(RuntimeError, 'Robot14-FSM4'):
+        with self.assertRaisesRegex(RuntimeError, 'Robot14'):
             self.bridge.tick()
 
     def test_monitor(self):
@@ -221,7 +240,7 @@ class FourMotorTests(Tests):
             self.wait(lambda:monitor.latest['status']!=old)
             self.assertEqual(monitor.snapshot['status'],old)
             monitor.pause()
-            monitor.source.current(list(SOURCES.values()).index('/pico/sim3'))
+            monitor.source.current(list(SOURCES.values()).index('/pico/robot14'))
             monitor.switch()
             self.assertFalse(monitor.snapshot)
             self.assertEqual(monitor.counts['command'],0)
@@ -231,6 +250,19 @@ class FourMotorTests(Tests):
             root.destroy()
             self.ex.remove_node(observer)
             observer.destroy_node()
+
+
+class WholeRobot(Tests):
+    group = 14
+    mask = 0x3fff
+    ids = tuple(range(1, 15))
+    excluded = 15
+
+
+class MixedBuses(WholeRobot):
+    ids = (1, 2, 4, 5, 8, 14)
+    mask = m.member_mask(ids)
+    excluded = 3
 
 
 if __name__=='__main__':

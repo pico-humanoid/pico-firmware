@@ -44,16 +44,7 @@ def _all_builtins():
             ("RcBench", "CH5 遥控台架 · RcBench · 无电机",
              "PA0 接 CH5，先保持 0 档。关闭 CAN，模拟单成员。采集 RC_TEST 文本，115200 8N1。",
              {"PICO_APP": "RcBench"}),
-            ("Robot14-FSM3", "Robot14-FSM3 · 单腿三电机 · CAN2",
-             "CAN2 仅控制 RS00 ID 1、2 和 RS10P ID 4。排除 ID 5。PA0 接 CH5，B 先保持 0 档，1 档会使能三台进入阻尼。请固定支撑并准备硬件急停。",
-             {"PICO_APP": "Robot14", "PICO_ROBOT_MEMBER_MASK": "0x000B"}),
-            ("Robot14-FSM4", "Robot14-FSM4 · 单腿四电机 · CAN2",
-             "CAN2 仅控制 RS00 ID 1、2 和 RS10P ID 4、5。PA0 接 CH5，B 先保持 0 档，1 档会使能四台进入阻尼。请固定支撑并准备硬件急停。",
-             {"PICO_APP": "Robot14", "PICO_ROBOT_MEMBER_MASK": "0x001B"}),
-            ("Robot14-FSM7", "Robot14-FSM7 · 7 电机 · CAN2",
-             "ID 1–7 接 CAN2。CAN3 仍会初始化，可能发送探测或停机帧。CAN1 接电源和 BMS。采集入口打开 Robot14 调参窗口。",
-             {"PICO_APP": "Robot14", "PICO_ROBOT_MEMBER_MASK": "0x007F"}),
-            ("Robot14-FSM14", "Robot14-FSM14 · 14 电机 · CAN2 / CAN3",
+            ("Robot14-Debug", "Robot14-Debug · 全部 14 台",
              "ID 1–7 接 CAN2，8–14 接 CAN3。CAN1 接电源和 BMS。采集入口打开 Robot14 调参窗口。",
              {"PICO_APP": "Robot14", "PICO_ROBOT_MEMBER_MASK": "0x3FFF"}),
         ):
@@ -62,6 +53,10 @@ def _all_builtins():
                           "elf_name": "PICO_CAN.elf", "toolchain": "cmake/gcc-arm-none-eabi.cmake",
                           "cmake_options": dict(options, PICO_RC_CH5_PIN="PA0"),
                           "board_baud": 115200, "builtin": True})
+            if ident == 'Robot14-Debug':
+                items.append(dict(items[-1], id='Robot14-Release', name=name.replace('Debug','Release'), build_type='Release'))
+            else:
+                items.append(dict(items[-1], id=ident+'-Release', name=name+' · Release', build_type='Release'))
     if (device_root / "App/mcu_sim.c").is_file():
         items.append({
             "id": "McuSim", "name": "实体 MCU 替代虚拟 MCU · Linux 联调",
@@ -193,7 +188,25 @@ def profiles():
         return builtins() + [p for p in load(STATE / "profiles.json", []) if p.get("cmake_options", {}).get("PICO_APP") != "MotorPositionDiag"]
 
 
+def robot_profile(mask, build_type):
+    if type(mask) is not int or not 0 < mask <= 0x3fff or build_type not in ('Debug', 'Release'):
+        raise ValueError("Robot14 清单或编译类型无效")
+    return f"Robot14-{build_type}" + ("" if mask == 0x3fff else f"-M{mask:04X}")
+
+
 def profile(ident):
+    match = re.fullmatch(r"Robot14-(Debug|Release)-M([0-9A-F]{4})", ident or "")
+    if match:
+        build_type, bits = match.groups()
+        mask = int(bits, 16)
+        if robot_profile(mask, build_type) != ident:
+            raise ValueError("请使用 Robot14 完整配置")
+        item = profile("Robot14-" + build_type)
+        ids = "、".join(str(i+1) for i in range(14) if mask & (1 << i))
+        return dict(item, id=ident, name=f"{ident} · ID {ids}",
+                    description=f"只对 ID {ids} 自检和控制。B 开关先置 0 档。",
+                    cmake_options=dict(item["cmake_options"], PICO_ROBOT_MEMBER_MASK="0x"+bits))
+
     for item in profiles() + [p for p in _all_builtins() if p["id"] in RETIRED]:
         if item["id"] == ident:
             return dict(item)

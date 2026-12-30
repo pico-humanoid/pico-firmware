@@ -29,8 +29,10 @@ void RcSwitch_Step(RcSwitch *r, MotorNetwork *n, const RcPulse *p, uint32_t now)
   }
   if (r->count < 3) ++r->count;
   if (r->count < 3 || n->fsm.state == BOARD_FSM_SELF_CHECK) return;
-  if ((!n->rc_owns_modes || r->need_low) && m != BOARD_FSM_ZERO_TORQUE) return;
+  /* A refused mode still has valid PWM. Never replay it while waiting for
+     the operator to return to position 0, but keep detecting real loss. */
   r->last_stable_ms = p->at_ms;
+  if ((!n->rc_owns_modes || r->need_low) && m != BOARD_FSM_ZERO_TORQUE) return;
   if (!n->rc_owns_modes || r->applied != m || r->need_low) {
     if (!MotorNetwork_RequestMode(n, m, MODE_RC, now)) {
       /* Do not replay a refused active request once motors become ready. */

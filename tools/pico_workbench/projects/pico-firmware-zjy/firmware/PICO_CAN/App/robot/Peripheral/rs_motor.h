@@ -7,6 +7,14 @@ typedef struct {
   uint8_t id, bus;
   RsModel model;
 } RsMotorConfig;
+/* RS00 261009 and RS10P 261016, pp. 6-7. Rated rotation and phase
+   current (Apk), not CAN full scale. RS10P stall rating is 9.5 Nm. */
+static inline float RsMotor_TorqueLimit(RsModel model) {
+  return model == RS_MODEL_00 ? 5.0f : model == RS_MODEL_10P ? 14.0f : 0.0f;
+}
+static inline float RsMotor_CurrentLimit(RsModel model) {
+  return model == RS_MODEL_00 ? 4.7f : model == RS_MODEL_10P ? 5.3f : 0.0f;
+}
 extern const RsMotorConfig robot_motor_config[ROBOT_MOTOR_COUNT];
 typedef struct {
   float position, velocity, torque, kp, kd;

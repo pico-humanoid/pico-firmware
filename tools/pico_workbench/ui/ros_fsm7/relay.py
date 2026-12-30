@@ -9,7 +9,8 @@ import time
 
 
 class Relay:
-    def __init__(self, folder, events):
+    def __init__(self, folder, events, mask=0x3fff):
+        self.mask = mask
         self.events = events
         self.folder = Path(folder)
         self.frames = queue.Queue(maxsize=64)
@@ -44,7 +45,7 @@ class Relay:
         try:
             here = Path(__file__).resolve().parent
             with (self.folder/'ros.log').open('a',encoding='utf-8') as log:
-                proc = subprocess.Popen(['bash',str(here/'start.sh'),'relay'],
+                proc = subprocess.Popen(['bash',str(here/'start.sh'),'relay', str(self.mask)],
                                         stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                         stderr=log, text=True, encoding='utf-8')
                 deadline = time.monotonic()+12
@@ -55,7 +56,7 @@ class Relay:
                         return
                 if proc.stdout.readline().strip() != 'READY':
                     raise RuntimeError('请检查 ROS 2 Jazzy 环境和 ros.log')
-                self.events.put(('ros','ROS 2 已连接  ·  /pico/fsm4'))
+                self.events.put(('ros','ROS 2 已连接  ·  /pico/robot14'))
                 while not self.closing.is_set() or not self.frames.empty():
                     try:
                         row = self.frames.get(timeout=.05)

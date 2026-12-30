@@ -19,6 +19,10 @@ def paths():
     result={}
     for key in LABELS:
         value=Path(saved.get(key,defaults[key]))
+        if key == "robstride" and not tools.WINDOWS and value.suffix.lower() == ".exe":
+            launcher = Path.home()/".local/bin/pico-robstride"
+            if launcher.is_file() and os.access(launcher, os.X_OK):
+                value = launcher
         if not value.is_absolute():value=tools.ROOT.parent/value
         result[key]=str(value)
     return result

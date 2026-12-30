@@ -2,13 +2,13 @@
 
 [PICO-Humanoid](https://pico-humanoid.github.io/) 的固件子项目，负责关节、电池 BMS、电源板的 CAN 通信，以及设备状态、运行管理和上下位机接口。
 
-当前验证平台：**NUCLEO-G474RE + SN65HVD230 + USB-CAN-A**。桌面版更新于 2026-12-23。
+当前验证平台：**NUCLEO-G474RE + SN65HVD230 + USB-CAN-A**。桌面版更新于 2026-12-27。
 
-## 开发控制台 2026.12.23
+## PICO 开发控制台 · Robot14 C08
 
-[Windows 与 Ubuntu 下载](https://github.com/pico-humanoid/pico-firmware/releases/tag/desktop-v2026.12.23) · [使用说明](docs/desktop-workbench.md) · [四电机实验结论和故障排查](docs/fsm4-experiment.md) · [实测数据](logs/2026-12-23/)
+[下载源码运行包](https://github.com/pico-humanoid/pico-firmware/raw/refs/heads/desktop-2026-12-27/archives/PICO-Workbench-20261227.zip) · [SHA256](archives/PICO-Workbench-20261227.zip.sha256) · [启动及使用说明](docs/desktop-workbench.md) · [ROS 2 多关节 MIT 接口](tools/pico_workbench/ui/ros_fsm7/JOINT_MIT.md)
 
-CAN2 四电机与 ROS 2 通信、阻尼切换、Kd 回读、续约超时保护已实测。**ID 1 位置跟踪未通过，双轴协同未验收。** 下方为历史记录，早期 CAN1 接线与本轮不同。
+保留 115200 串口及原 ROS 2 单台协议。支持按清单编译和 2–14 轴 MIT 整组目标。仅完成编译和离线验证，未进行本版实机运动测试。完整解压后按说明启动，此源码包需要本机 Python 和 Tk。
 
 ## 历史进展与时间线
 

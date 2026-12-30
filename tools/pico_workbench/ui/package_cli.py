@@ -20,8 +20,11 @@ def self_test():
     desktop = Desktop(root)
     assert len(desktop.navigation.tabs())==3
     root.withdraw()
+    assert desktop.mode_id() == 'Robot14-Debug'
+    assert 'MotorFsm7' not in {p['id'] for p in desktop.profiles}
+    desktop.open_history().withdraw()
     for button,app in [('speed','MotorSpeed'),('dual_speed','MotorDualSpeed'),('fault','MotorDualFault'),('position','MotorPosition'),('dual_position','MotorDualPosition'),('sync_position','MotorSyncPosition')]:
-        desktop.action_buttons[button].invoke()
+        desktop.history_buttons[button].invoke()
         experiment=desktop.motor_panel
         experiment.window.withdraw()
         assert str(experiment.enable_button['state'])=='disabled'
@@ -30,7 +33,7 @@ def self_test():
         assert hasattr(experiment,'plot') and len(experiment.details.tabs())==2
         experiment.destroy()
     assert 'enable' not in desktop.action_buttons and 'startup_speed' not in desktop.action_buttons
-    desktop.action_buttons['tuning'].invoke()
+    desktop.history_buttons['tuning'].invoke()
     tuning=desktop.motor_panel;tuning.window.withdraw()
     assert str(tuning.start_button['state'])=='disabled'
     assert str(tuning.apply_button['state'])=='disabled'
@@ -47,18 +50,23 @@ def self_test():
     panel.window.withdraw()
     assert panel.kd_apply.instate(['disabled'])
     panel.close()
-    desktop.action_buttons['leg3'].invoke()
+    desktop.action_buttons['robot14'].invoke()
     panel = desktop.robot14_panel
     panel.window.withdraw()
-    assert panel.ids == (1, 2, 4) and panel.mask == 0x000B
+    assert panel.ids == tuple(range(1,15)) and panel.mask == 0x3fff
+    panel.set_members(list(range(1,8)))
+    assert panel.ids == tuple(range(1, 8)) and panel.mask == 0x007F
     assert panel.worker is None and panel.kd_apply.instate(['disabled'])
-    assert tools.project_dir('Robot14-FSM3').joinpath('App/robot/Modules/motor_network.c').is_file()
+    assert tools.project_dir('Robot14-Debug').joinpath('App/robot/Modules/motor_network.c').is_file()
     panel.close()
-    desktop.action_buttons['dual_tuning'].invoke()
+    desktop.history_buttons['dual_tuning'].invoke()
     dual=desktop.motor_panel;dual.window.withdraw()
     assert dual.dual() and len(dual.scope_panes.panes())==2
     assert str(dual.start_button['state'])=='disabled'
     dual.destroy()
+    desktop.history_window.destroy()
+    desktop.refresh_profiles()
+    assert len(desktop.navigation.tabs()) == 3
     with tempfile.TemporaryDirectory() as folder:
         path = Path(folder) / "smoke.csv"
         path.write_text("t_ms,event,format,id,dlc,data\n1000,RX,STD,0x123,1,01\n# BMS,voltage_mv=45860\n# HEALTH,query_failures=0,bus_off=0\n", encoding="utf-8")
@@ -69,7 +77,7 @@ def self_test():
         assert viewer.summary["warnings"].get() == "0"
         assert any(viewer.devices.item(row, "values")[2:4] == ("45.86", "V") for row in viewer.devices.get_children())
         assert (tools.ROOT / "CMakeLists.txt").is_file()
-        profiles = catalog.profiles()
+        profiles = desktop.profiles
         assert len(profiles) >= 6
         path, entry = workspace.prepare("BMS-Read-500K")
         config = json.loads(path.read_text(encoding="utf-8"))
@@ -78,7 +86,7 @@ def self_test():
         viewer.close()
     root.destroy()
     return {"result": "PASS", "project": str(tools.ROOT), "profiles": len(profiles),
-            "checks": ["native_console", "single_leg_can2_124", "native_log_viewer", "grouped_experiment_center", "live_trajectory_and_log_tabs", "seven_motor_kd_and_removed_diagnostic", "main_buttons_open_tuning_single_and_dual_speed", "CSV_and_comment_parsing", "units", "zero_error_counters", "portable_project", "VS_Code_build_command"]}
+            "checks": ["native_console", "single_leg_can2_1_to_7", "native_log_viewer", "grouped_experiment_center", "live_trajectory_and_log_tabs", "seven_motor_kd_and_removed_diagnostic", "history_single_and_dual_speed", "CSV_and_comment_parsing", "units", "zero_error_counters", "portable_project", "VS_Code_build_command"]}
 
 
 def main():

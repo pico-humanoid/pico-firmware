@@ -8,7 +8,7 @@ ROWS = [
     ("零力矩 · ZERO", "每组 1 闪", "熄灭", "进入时短鸣 1 声"),
     ("阻尼 · DAMP", "每组 2 闪", "熄灭", "进入时短鸣 2 声"),
     ("调试 · DEBUG", "每组 3 闪", "熄灭", "进入时短鸣 3 声"),
-    ("故障锁定", "熄灭", "快闪，每秒 4 次", "每 2 秒双鸣"),
+    ("故障锁定", "熄灭", "快闪，每秒 4 次", "每 5 秒双鸣"),
     ("MF7 · 等待手动启用", "常亮", "熄灭", "静音"),
     ("CH5 · 无信号 / PWM 无效 / 等待 0 档", "熄灭", "每组 1 / 2 / 3 闪", "静音"),
 ]
@@ -43,7 +43,7 @@ def show_guide(parent):
                       background="#e1eaf7" if row == 0 else "#ffffff" if row % 2 else "#ebf1f8"
                       ).grid(row=row, column=col, sticky="nsew")
     ttk.Label(body, text="绿灯每闪亮 200 ms，间隔 200 ms，组间停 1 秒。CH5 等待提示每 2 秒重复。\n"
-              "原 MF7 与 Robot14-FSM7 使用不同协议。选择匹配的窗口和固件，停机结果以反馈为准。",
+              "原 MF7 与 Robot14 使用不同协议。选择匹配的窗口和固件，停机结果以反馈为准。",
               style="Muted.TLabel").pack(anchor="w", pady=(12, 0))
 
     def close():

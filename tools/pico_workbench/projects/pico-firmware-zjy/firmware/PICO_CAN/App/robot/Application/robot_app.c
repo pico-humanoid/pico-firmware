@@ -28,13 +28,15 @@ static bool device_send(void *ctx, const CanFrame *f, uint32_t now) {
   return RobotCan_Send(ctx, 1, f, now);
 }
 bool Robot_RequestEnable(uint8_t id) {
-  if (!ready || id < 1 || id > ROBOT_MOTOR_COUNT)
+  if (!ready || id < 1 || id > ROBOT_MOTOR_COUNT ||
+      !(ROBOT_MEMBER_MASK & (1U << (id - 1))))
     return false;
   AppRequest r = {.id = id, .kind = APP_ENABLE, .timestamp = HAL_GetTick()};
   return osMessageQueuePut(commands, &r, 0, 0) == osOK;
 }
 bool Robot_SetCommand(uint8_t id, const RsCommand *c) {
-  if (!ready || !c || id < 1 || id > ROBOT_MOTOR_COUNT)
+  if (!ready || !c || id < 1 || id > ROBOT_MOTOR_COUNT ||
+      !(ROBOT_MEMBER_MASK & (1U << (id - 1))))
     return false;
   CanFrame validation;
   if (!RsMotor_Command(&robot_motor_config[id - 1], c, &validation))
@@ -130,7 +132,7 @@ void RobotComm_Task(void *argument) {
     for (uint8_t bus = 1; bus <= 3; bus++) {
       /* Only a bus that has already carried traffic can be "lost". An empty
          motor bus keeps probing but must not latch a stop for the other one. */
-      if (bus > 1 && !(bus == 3 && Robot_IsSingleLeg(ROBOT_MEMBER_MASK)) &&
+      if (bus > 1 && (ROBOT_MEMBER_MASK & (bus == 2 ? 0x007FU : 0x3F80U)) &&
           RobotCan_BusFatal(bus))
         MotorNetwork_StopAllCode(&network, now, MOTOR_STOP_CAN_FATAL, bus);
       CanFrame f;

@@ -2,10 +2,9 @@
 #define ROBOT_MOTOR_NETWORK_H
 #include "Peripheral/rs_motor.h"
 #include "board_fsm.h"
-#define ROBOT_LEG3_MASK 0x000BU /* CAN2: RS00 1,2 and RS10P 4 */
-#define ROBOT_LEG4_MASK 0x001BU /* CAN2: RS00 1,2 and RS10P 4,5 */
+#define ROBOT_LEG7_MASK 0x007FU /* CAN2: RS00 1-3 and RS10P 4-7 */
 static inline bool Robot_IsSingleLeg(uint16_t mask) {
-  return mask == ROBOT_LEG3_MASK || mask == ROBOT_LEG4_MASK;
+  return mask == ROBOT_LEG7_MASK;
 }
 typedef enum {
   MOTOR_IDLE,
@@ -22,14 +21,27 @@ typedef enum {
   MOTOR_ACTIVE,
   MOTOR_FAULT
 } MotorPhase;
+/* R14 C08, thousandths of rad/s or rad/s^2. Per debug enable only. */
+typedef struct {
+  uint16_t mit, csp, velocity, accel, feedback, native_feedback;
+} RobotSpeed;
 typedef struct {
   MotorPhase phase;
+  RobotSpeed speed;
+  /* Only the explicitly enabled single-axis debug session may use 2/5. */
+  uint8_t drive, param_step, param_io;
+  bool verify_enabled;
+  float origin, pending_ref, confirmed_ref;
+  uint32_t query_ms, iq_ms;
+  float current_limit, iq, gains[3];
+  bool iq_seen;
   RsFeedback feedback;
   RsCommand command;
   float measured_position, measured_velocity;
   uint32_t position_ms, velocity_ms, feedback_ms, phase_ms, next_tx_ms,
       command_ms, stop_sent_ms;
   uint32_t rx_count, invalid, fault_word, warning_word;
+  float last_damping_kd; /* Gain in the last submitted damping frame, not a task tick. */
   bool position_seen, velocity_seen, feedback_seen, enable_after_stop,
       stop_submitted;
 } RobotMotor;
@@ -50,14 +62,16 @@ enum {
   MOTOR_STOP_RC_SIGNAL,
   MOTOR_STOP_MODE_LOST,
   MOTOR_STOP_MODE_READBACK,
-  MOTOR_STOP_WATCHDOG_READBACK
+  MOTOR_STOP_WATCHDOG_READBACK,
+  MOTOR_STOP_FEEDBACK_TORQUE = 17,
+  MOTOR_STOP_PARAM = 18, MOTOR_STOP_TRAVEL = 19
 };
 typedef enum { MODE_LOCAL, MODE_LINK, MODE_RC } RobotModeSource;
 typedef struct {
   BoardFsm fsm;
   RobotModeSource mode_source;
   uint32_t mode_lease_ms;
-  bool disarm_confirmed, rc_owns_modes;
+  bool disarm_confirmed, rc_owns_modes, damping_takeover;
   uint16_t damping_sent, damping_kd_milli;
   /* Exclusive USART1 writer in confirmed DEBUG. Bits use internal id-1. */
   uint16_t host_controlled;
@@ -78,6 +92,15 @@ bool MotorNetwork_SetDampingKd(MotorNetwork *n, uint16_t milli, uint32_t now);
 bool MotorNetwork_KeepDamping(MotorNetwork *n, RobotModeSource source, uint32_t now);
 bool MotorNetwork_RequestMode(MotorNetwork *n, BoardFsmMode mode, RobotModeSource source,
                               uint32_t now);
+bool MotorNetwork_EnableDrive(MotorNetwork *n, uint8_t id, uint8_t drive, uint32_t now);
+/* Stable wire codes shared with the R14_DEBUG decoder. */
+enum { DRIVE_BAD_ID=11, DRIVE_WRONG_OWNER, DRIVE_FSM, DRIVE_MODE,
+       DRIVE_NOT_ENABLED, DRIVE_LEASE, DRIVE_SPEED, DRIVE_TRAVEL,
+       DRIVE_TRACKING, DRIVE_INVALID_POSITION, DRIVE_NO_FB, DRIVE_STALE_FB,
+       DRIVE_PHASE, DRIVE_HANDSHAKE, DRIVE_LOCKED, DRIVE_SIZE };
+uint8_t MotorNetwork_TryDrive(MotorNetwork *, uint8_t, uint8_t, int16_t, uint32_t);
+int32_t MotorNetwork_Milli(float f);
+bool MotorNetwork_SetDrive(MotorNetwork *n, uint8_t id, uint8_t drive, int16_t milli, uint32_t now);
 bool MotorNetwork_Enable(MotorNetwork *n, uint8_t id, uint32_t now);
 bool MotorNetwork_Disable(MotorNetwork *n, uint8_t id, uint32_t now);
 bool MotorNetwork_SetCommand(MotorNetwork *n, uint8_t id, const RsCommand *c,

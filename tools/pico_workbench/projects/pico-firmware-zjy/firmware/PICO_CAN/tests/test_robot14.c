@@ -66,8 +66,8 @@ static void simulate_except(MotorNetwork *n, uint32_t now, uint8_t silent_id) {
   for (unsigned i = 0; i < count; i++) {
     CanFrame request = sent[i].frame, f;
     uint8_t id = (uint8_t)request.id;
-    if (Robot_IsSingleLeg(n->fsm.required))
-      assert(sent[i].bus == 2 && (n->fsm.required & (1U << (id - 1))));
+    assert(id >= 1 && id <= 14 && sent[i].bus == (id <= 7 ? 2 : 3));
+    assert(n->fsm.required & (1U << (id - 1)));
     uint8_t type = (uint8_t)(request.id >> 24);
     if (type == 17) {
       uint16_t index =
@@ -110,7 +110,7 @@ static void codec(void) {
   assert(a.data[4] == 2 && a.data[5] == 143); /* 5 / 500 * 65535 truncation */
   c.velocity = NAN;
   assert(!RsMotor_Command(&robot_motor_config[0], &c, &a));
-  c.velocity = 1.1f;
+  c.velocity = 33.f;
   assert(!RsMotor_Command(&robot_motor_config[0], &c, &a));
   CanFrame f = feedback(4, 2, 8, 1);
   RsFeedback fb;
@@ -189,7 +189,7 @@ static void negative(void) {
   MotorNetwork_OnFrame(&n, 2, &f);
   assert(n.stop_reason == MOTOR_STOP_MOTOR_FAULT && n.stop_bits == 8);
   assert(n.fault_latched); /* magnetic encoder fault stops peers */
-  MotorNetwork_Init(&n, 0, ROBOT_LEG4_MASK);
+  MotorNetwork_Init(&n, 0, ROBOT_LEG7_MASK);
   f = response(5, 21, 2);
   f.data[0] = 4;
   MotorNetwork_OnFrame(&n, 2, &f);
@@ -352,6 +352,176 @@ static void bench_missing_stop(void) {
   assert(n.stop_pending & (1U << 6));
 }
 
+/* Mixed running/coasting group, real handshake and CAN encoders. */
+static void moving_takeover(uint16_t members) {
+  MotorNetwork n;
+  memset(motor_running, 0, sizeof motor_running);
+  corrupt_wd = busy = false;
+  MotorNetwork_Init(&n, 0, members);
+  for (uint32_t t = 0; t < 200; t++) simulate(&n, t);
+  n.motors[1].measured_velocity = -1.0f;
+  assert(!MotorNetwork_RequestMode(&n, BOARD_FSM_DAMPING, MODE_RC, 200));
+  assert(!MotorNetwork_Enable(&n, 2, 200));
+  assert(MotorNetwork_RequestMode(&n, BOARD_FSM_DEBUG_RESERVED, MODE_RC, 200));
+  assert(!MotorNetwork_Enable(&n, 2, 200)); /* Still waiting for confirmed DEBUG. */
+  for (uint32_t t = 200; t < 300; t++) simulate(&n, t);
+  assert(!n.fsm.pending && n.fsm.state == BOARD_FSM_DEBUG_RESERVED);
+  n.motors[1].measured_velocity = -4.0f;
+  RobotHostBatch batch = {.received_ms = 300, .mask = 2};
+  MotorNetwork probe = n;
+  RobotMotor *moving = &probe.motors[1];
+  moving->velocity_seen = false;
+  assert(!MotorNetwork_Enable(&probe, 2, 300) && !MotorNetwork_HostBatch(&probe, &batch, 300));
+  moving->velocity_seen = true;
+  moving->fault_word = 1;
+  assert(!MotorNetwork_Enable(&probe, 2, 300) && !MotorNetwork_HostBatch(&probe, &batch, 300));
+  moving->fault_word = 0;
+  assert(!MotorNetwork_EnableDrive(&probe, 2, 2, 300));
+  assert(!MotorNetwork_EnableDrive(&probe, 2, 5, 300));
+  moving->command = (RsCommand){.torque=.25f, .kp=1, .kd=.5f};
+  assert(MotorNetwork_Enable(&probe, 2, 300));
+  assert(moving->phase == MOTOR_STOP_WAIT && moving->enable_after_stop);
+  assert(!moving->command.torque && !moving->command.kp && !moving->command.kd);
+  assert(!MotorNetwork_SetCommand(&probe, 2, &(RsCommand){.torque=.1f}, 300));
+  batch.mask = members == 0x7f ? 1 : 0x2001;
+  for (uint32_t t = 300; t < 1000; t++) {
+    if (t % 20 == 0) {
+      batch.received_ms = t;
+      if (t >= 500) batch.motor[0] = (RsCommand){.position=.1f, .kp=1, .torque=.25f};
+      assert(MotorNetwork_HostBatch(&n, &batch, t));
+    }
+    simulate(&n, t);
+  }
+  RobotMotor *a = &n.motors[0];
+  assert(a->phase == MOTOR_ACTIVE && a->command.torque == .25f && a->velocity_ms < 500);
+  a->feedback.velocity = 25.0f;
+  n.motors[1].measured_velocity = -4.0f;
+  if (members == 0x3fff) n.motors[13].feedback.velocity = -10;
+  MotorNetwork bad = n;
+  bad.motors[1].position_ms = 200;
+  assert(!MotorNetwork_RequestMode(&bad, BOARD_FSM_DAMPING, MODE_RC, 1000));
+  assert(bad.host_controlled == batch.mask && bad.motors[0].command.torque == .25f);
+  bad = n;
+  bad.motors[0].feedback_ms = 899;
+  assert(!MotorNetwork_RequestMode(&bad, BOARD_FSM_DAMPING, MODE_RC, 1000));
+  MotorNetwork_CheckSafety(&bad, 1000);
+  assert(bad.stop_reason == MOTOR_STOP_FEEDBACK_AGE);
+  bad = n;
+  bad.motors[1].feedback.faults = 1;
+  assert(!MotorNetwork_RequestMode(&bad, BOARD_FSM_DAMPING, MODE_RC, 1000));
+
+  for (uint8_t drive = 2; drive <= 5; drive += 3) {
+    bad = n;
+    bad.motors[0].drive = drive;
+    assert(!MotorNetwork_RequestMode(&bad, BOARD_FSM_DAMPING, MODE_RC, 1000));
+    assert(!bad.damping_takeover && bad.motors[0].command.torque == .25f);
+  }
+  uint32_t generation = n.stop_generation;
+  assert(MotorNetwork_RequestMode(&n, BOARD_FSM_DAMPING, MODE_RC, 1000));
+  assert(n.stop_generation == generation + 1 && !n.host_controlled);
+  assert(n.fsm.pending && !n.fsm.acks && !n.damping_sent);
+  assert(!MotorNetwork_HostBatch(&n, &batch, 1000));
+  assert(!MotorNetwork_SetCommand(&n, 1, &batch.motor[0], 1000));
+  assert(a->phase == MOTOR_ACTIVE && a->command.kd > 0 && a->command.kd <= .1f);
+  assert(!a->command.position && !a->command.velocity && !a->command.torque && !a->command.kp);
+  assert(n.motors[1].phase == MOTOR_STOP_WAIT && n.motors[1].enable_after_stop);
+  float previous = 0;
+  unsigned frames = 0;
+  for (uint32_t t = 1000; t < 1300; ++t) {
+    if (t % 20 == 0) assert(MotorNetwork_KeepDamping(&n, MODE_RC, t));
+    float speed = t < 1060 ? 25.0f : t < 1160 ? -7.0f : 0;
+    a->feedback.velocity = speed;
+    simulate(&n, t);
+    assert(!n.fault_latched);
+    for (unsigned j = 0; j < count; ++j) {
+      uint8_t id = (uint8_t)sent[j].frame.id;
+      if (!(batch.mask & (1U << (id - 1)))) continue;
+      assert((sent[j].frame.id >> 24) == 1); /* No stop/re-enable for active axes. */
+      if (id != 1) continue;
+      float kd = a->command.kd;
+      assert(kd > 0 && kd <= .60f && kd <= previous + .10001f && fabsf(kd*speed) <= 1.801f);
+      assert(!a->command.position && !a->command.velocity && !a->command.torque && !a->command.kp);
+      if (++frames == 1) assert(!(n.fsm.acks & 1)); /* Need a later M2. */
+      previous = kd;
+    }
+  }
+  assert(frames > 10 && previous == .60f);
+  bad = n;
+  bad.damping_kd_milli = 350;
+  MotorNetwork_CheckSafety(&bad, 1300);
+  assert(bad.motors[0].command.kd == .35f && !bad.fault_latched);
+  bad = n;
+  bad.damping_kd_milli = 800;
+  MotorNetwork_CheckSafety(&bad, 1300);
+  assert(bad.motors[0].command.kd == .60f && !bad.fault_latched);
+  assert(!n.fsm.pending && n.fsm.state == BOARD_FSM_DAMPING && n.fsm.acks == members);
+  assert(!MotorNetwork_HostBatch(&n, &batch, 1300));
+  a->feedback.velocity = -25;
+  MotorNetwork_CheckSafety(&n, 1300);
+  assert(!n.fault_latched && a->command.kd < .1f);
+  bad = n;
+  bad.motors[0].feedback_ms = 1199;
+  MotorNetwork_CheckSafety(&bad, 1300);
+  assert(bad.stop_reason == MOTOR_STOP_FEEDBACK_AGE);
+  assert(MotorNetwork_RequestMode(&n, BOARD_FSM_ZERO_TORQUE, MODE_RC, 1300));
+  for (uint32_t t = 1300; t < 1500; t++) simulate(&n, t);
+  assert(n.disarm_confirmed && !n.damping_takeover);
+  n.motors[1].measured_velocity = -.2f;
+  assert(!MotorNetwork_RequestMode(&n, BOARD_FSM_DAMPING, MODE_RC, 1500));
+}
+
+static void all_active_takeover(uint16_t members) {
+  MotorNetwork n;
+  memset(motor_running, 0, sizeof motor_running);
+  MotorNetwork_Init(&n, 0, members);
+  for (uint32_t t = 0; t < 200; ++t) simulate(&n, t);
+  assert(MotorNetwork_RequestMode(&n, BOARD_FSM_DEBUG_RESERVED, MODE_RC, 200));
+  for (uint32_t t = 200; t < 300; ++t) simulate(&n, t);
+  RobotHostBatch b = {.mask = members};
+  /* Moving members may arm in DEBUG, but the whole initial batch must be neutral. */
+  for (unsigned i = 0; i < ROBOT_MOTOR_COUNT; ++i)
+    n.motors[i].measured_velocity = i % 2 ? -8.0f : 8.0f;
+  b.received_ms = 300;
+  b.motor[6].torque = .25f;
+  assert(!MotorNetwork_HostBatch(&n, &b, 300) && !n.host_controlled);
+  b.motor[6].torque = 0;
+  for (uint32_t t = 300; t < 600; ++t) {
+    if (t == 500)
+      for (unsigned i = 0; i < ROBOT_MOTOR_COUNT; ++i)
+        b.motor[i] = (RsCommand){.velocity=.5f, .torque=.4f, .kp=1, .kd=.05f};
+    if (t % 20 == 0) {
+      b.received_ms = t;
+      assert(MotorNetwork_HostBatch(&n, &b, t));
+    }
+    simulate(&n, t);
+  }
+  for (unsigned i = 0; i < ROBOT_MOTOR_COUNT; ++i) {
+    if (!(members & (1U << i))) continue;
+    assert(n.motors[i].phase == MOTOR_ACTIVE && n.motors[i].command.torque == .4f);
+    n.motors[i].feedback.velocity = i % 2 ? -8.0f : 8.0f;
+  }
+  assert(MotorNetwork_RequestMode(&n, BOARD_FSM_DAMPING, MODE_RC, 600));
+  uint16_t seen = 0;
+  unsigned old_stops = stops, old_enables = enables;
+  for (uint32_t t = 600; t < 650; ++t) {
+    assert(!MotorNetwork_HostBatch(&n, &b, t));
+    simulate(&n, t);
+    for (unsigned j = 0; j < count; ++j) {
+      uint8_t id = (uint8_t)sent[j].frame.id;
+      uint16_t bit = 1U << (id - 1);
+      if (!(members & bit)) continue; /* Optional CAN3 probe in FSM7. */
+      CanFrame expected;
+      RsCommand target = {.kd = (seen & bit) ? n.motors[id - 1].last_damping_kd : .10f};
+      assert(target.kd > 0 && RsMotor_Command(&robot_motor_config[id - 1], &target, &expected));
+      assert(sent[j].frame.id == expected.id && !memcmp(sent[j].frame.data, expected.data, 8));
+      seen |= bit;
+    }
+  }
+  assert(seen == members && n.fsm.acks == members && !n.fsm.pending);
+  assert(n.fsm.state == BOARD_FSM_DAMPING && !n.fault_latched);
+  assert(stops == old_stops && enables == old_enables);
+}
+
 static void host_batches(void) {
   MotorNetwork n;
   MotorNetwork_Init(&n, 0, 0x7f);
@@ -420,7 +590,7 @@ static void leg_group(uint16_t members, uint8_t excluded, uint8_t missing) {
   assert(n.damping_kd_milli == 600);
   assert(MotorNetwork_SetDampingKd(&n, 350, 200));
   CanFrame stray = feedback(excluded, 2, 1, 200);
-  MotorNetwork_OnFrame(&n, 2, &stray);
+  MotorNetwork_OnFrame(&n, excluded <= 7 ? 2 : 3, &stray);
   assert(!n.fault_latched && !n.motors[excluded - 1].feedback_seen);
   assert(!MotorNetwork_Enable(&n, excluded, 200));
   assert(MotorNetwork_RequestMode(&n, BOARD_FSM_DAMPING, MODE_LOCAL, 200));
@@ -446,7 +616,7 @@ static void leg_group(uint16_t members, uint8_t excluded, uint8_t missing) {
 
 static void poll_while_active(void) {
   MotorNetwork n;
-  MotorNetwork_Init(&n, 0, ROBOT_LEG4_MASK);
+  MotorNetwork_Init(&n, 0, ROBOT_LEG7_MASK);
   for (uint32_t t = 0; t < 200; t++) simulate(&n, t);
   assert(MotorNetwork_Enable(&n, 1, 200));
   for (uint32_t t = 200; t < 1500; t++) {
@@ -457,8 +627,7 @@ static void poll_while_active(void) {
     simulate(&n, t);
     if (t < 400) continue;
     assert(!n.fault_latched && n.motors[0].phase == MOTOR_ACTIVE);
-    for (unsigned j = 1; j < 5; ++j) {
-      if (j == 2) continue;
+    for (unsigned j = 1; j < 7; ++j) {
       assert(t - n.motors[j].position_ms < 100);
       assert(t - n.motors[j].velocity_ms < 100);
     }
@@ -466,10 +635,60 @@ static void poll_while_active(void) {
   motor_running[1] = false;
 }
 
+static void feedback_limits(uint16_t mask) {
+  for (unsigned id = 1; id <= 14; ++id) {
+    if (!(mask & (1U << (id - 1)))) continue;
+    bool small = id <= 3 || (id >= 8 && id <= 10);
+    float limit = small ? 5.f : 14.f, range = small ? 14.f : 42.f;
+    unsigned bus = id <= 7 ? 2 : 3;
+    for (int sign = -1; sign <= 1; sign += 2) {
+      MotorNetwork n;
+      MotorNetwork_Init(&n, 0, mask);
+      n.fsm.state = BOARD_FSM_DEBUG_RESERVED;
+      n.fsm.pending = false;
+      n.motors[id - 1].phase = MOTOR_ACTIVE;
+      RsCommand cmd = {.torque = sign * limit};
+      assert(MotorNetwork_SetCommand(&n, id, &cmd, 1));
+      CanFrame wire;
+      assert(RsMotor_Command(&robot_motor_config[id - 1], &cmd, &wire));
+      double sent_nm = ((wire.id >> 8) & 0xffffU) * (2.0 * range) / 65535.0 - range;
+      assert(sign * sent_nm <= limit && sign * sent_nm > limit - 2.0 * range / 65535.0);
+      cmd.torque += sign * .001f;
+      assert(!MotorNetwork_SetCommand(&n, id, &cmd, 1));
+      cmd = (RsCommand){.torque = sign * (limit - .5f), .kp = 5.f, .position = .1f};
+      assert(MotorNetwork_SetCommand(&n, id, &cmd, 1));
+      cmd.kd = 1.f;
+      cmd.velocity = .001f;
+      assert(!MotorNetwork_SetCommand(&n, id, &cmd, 1));
+      MotorNetwork_Init(&n, 0, mask);
+      for (int step = -1; step <= 1; step += 2) {
+        CanFrame f = feedback(id, 2, 0, step + 2);
+        float torque = sign * (limit + step * .01f);
+        unsigned raw = (unsigned)((torque + range) * 65535.f / (2 * range));
+        f.data[4] = raw >> 8;
+        f.data[5] = (uint8_t)raw;
+        MotorNetwork_OnFrame(&n, bus, &f);
+        assert(n.fault_latched == (step > 0));
+      }
+      assert(n.stop_pending == mask && n.stop_motor == id);
+      CanFrame fault = feedback(id, 2, 8, 4);
+      MotorNetwork_OnFrame(&n, bus, &fault);
+      assert(n.stop_reason == MOTOR_STOP_FEEDBACK_TORQUE);
+    }
+  }
+}
 int main(void) {
+  feedback_limits(ROBOT_LEG7_MASK);
+  feedback_limits(0x3fff);
   poll_while_active();
-  leg_group(0x000b, 5, 4);
-  leg_group(0x001b, 3, 5);
+  leg_group(0x0064, 1, 6);
+  leg_group(0x2081, 9, 8);
+  leg_group(0x2000, 1, 14);
+  for (unsigned i=1; i<=7; ++i) leg_group(ROBOT_LEG7_MASK, 8, i);
+  moving_takeover(0x007f);
+  moving_takeover(0x3fff);
+  all_active_takeover(0x007f);
+  all_active_takeover(0x3fff);
   host_batches();
   group_modes();
   bench_missing_stop();

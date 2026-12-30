@@ -17,14 +17,16 @@ from std_msgs.msg import String
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import lab_style as lab
 
+from robot14_model import ROS_REAL, ROS_SIM
+
 SOURCES = {
-    '四电机  ·  实机': '/pico/fsm4',
-    '四电机  ·  模拟': '/pico/sim4',
-    '三电机  ·  实机': '/pico/fsm3',
-    '三电机  ·  模拟': '/pico/sim3',
+    'Robot14  ·  实机': ROS_REAL,
+    'Robot14  ·  模拟': ROS_SIM,
 }
 TOPICS = {
     'command': (String, 'ROS 控制 → 桥'),
+    'joint_command': (String, 'MIT 整组 → 桥'),
+    'joint_status': (String, '桥 → MIT 整组'),
     'local_command': (String, '调试 → MCU'),
     'faults': (String, '故障事件'),
     'status': (String, '桥 → 控制端'),
@@ -176,17 +178,17 @@ class Monitor:
         online = bool(stamps and now-stamps[-1]<.6)
         self.link.configure(text='状态流在线' if online else '状态流中断' if stamps else '等待状态流',
                             foreground='#087962' if online else '#995512')
-        hint = '等待所选联调程序发布状态。请核对三台或四台、实机或模拟，以及 ROS 域。'
+        hint = '等待所选联调程序发布状态。请核对实机或模拟，以及 ROS 域。'
         if online:
             data = self.latest['status'][1]
             fsm = data.get('fsm') or {}
             health = data.get('health') or {}
             try:
-                bus = health.get('can', [[],[0,0,0]])[1]
+                buses = '  '.join(f'CAN{i} Bus-Off {b[2]}' for i,b in enumerate(health.get('can',[]),1) if i>1)
                 mode = {'desktop':'普通调试共享','sim':'协议模拟', 'read':'实机只读', 'control':'实机控制'}.get(data.get('mode'),'未知')
                 detail = (data.get('position_tracking') or {}).get('label', data.get('note', ''))
                 hint = (f"{mode}   ·   {fsm.get('state','等待 MCU')}   ·   ACK {fsm.get('acks',0):04X} / "
-                        f"{fsm.get('members',0):04X}   ·   串口坏帧 {data.get('bad',0)}   ·   CAN2 Bus-Off {bus[2]}\n"
+                        f"{fsm.get('members',0):04X}   ·   串口坏帧 {data.get('bad',0)}   ·   {buses}\n"
                         + ('' if data.get('fault') else str(detail)[:90]))
             except (TypeError, IndexError, KeyError, ValueError, AttributeError):
                 hint = '状态格式异常，请核对发布节点'
@@ -217,7 +219,7 @@ def main():
     node = rclpy.create_node(f'pico_ros_monitor_{os.getpid()}')
     root = tk.Tk()
     try:
-        monitor = Monitor(root, node, sys.argv[1] if len(sys.argv)>1 else '/pico/fsm4')
+        monitor = Monitor(root, node, sys.argv[1] if len(sys.argv)>1 else ROS_REAL)
         while not monitor.closed and rclpy.ok():
             rclpy.spin_once(node, timeout_sec=.01)
             root.update()

@@ -35,9 +35,9 @@ class Diagnostics(unittest.TestCase):
     def test_missing(self):
         c = m.Controller(0)
         c.token = 9
-        c.receive((m.FSM,0,9,m.FSM_DATA.pack(4,4,0,2,27,11,0)),0)
+        c.receive((m.FSM,0,9,m.FSM_DATA.pack(4,4,0,2,127,63,0)),0)
         f = diag.describe(c)
-        self.assertEqual(f['missing'],[5])
+        self.assertEqual(f['missing'],[7])
         self.assertIn('自检超时',f['summary'])
         c.receive((m.STOP_DEBUG,0,9,bytes([1,9,2,0,0,0,0,0,0,0])),0)
         self.assertIn('CAN2',diag.describe(c)['summary'])
@@ -45,8 +45,14 @@ class Diagnostics(unittest.TestCase):
         self.assertIn('估算力矩超限',diag.describe(c)['summary'])
 
     def test_desktop(self):
+        self.exercise_desktop(7, 127)
+
+    def test_desktop_mixed(self):
+        self.exercise_desktop(14, 0x2090)
+
+    def exercise_desktop(self, group, mask):
         master, slave = os.openpty()
-        dev = Mock(4)
+        dev = Mock(mask)
         parser = m.Parser()
         sent = []
         root = tk.Tk()
@@ -54,11 +60,17 @@ class Diagnostics(unittest.TestCase):
         node = rclpy.create_node('test_monitor')
         win = tk.Toplevel(root)
         win.withdraw()
-        monitor = Monitor(win,node,'/pico/fsm4')
+        monitor = Monitor(win,node,'/pico/robot14')
         temp = tempfile.TemporaryDirectory()
+        config = patch.object(m.guards,'ROOT',Path(temp.name)/'profiles')
+        config.start()
+        self.addCleanup(config.stop)
+        mid = dev.ids[0]
+        cap = m.torque_limit(mid)
+        m.guards.save(mid,cap,dict(m.guards.defaults(cap),tolerance=.012,torque=1.2))
         port = dict(device=os.ttyname(slave),name='virtual',kind='board')
         with patch.object(gui,'ports',return_value=[port]), patch.object(gui,'LOGS',Path(temp.name)):
-            panel = gui.Robot14Panel(root,preset='Robot14-FSM4')
+            panel = gui.Robot14Panel(root,mask=mask)
             panel.window.withdraw()
             self.assertEqual(panel.ports,[port])
             panel.connect()
@@ -79,14 +91,25 @@ class Diagnostics(unittest.TestCase):
                 if time.monotonic()>deadline:
                     self.fail((panel.status.get(), panel.ros_text.get(), monitor.counts))
         try:
-            spin(lambda:monitor.counts['joint_states']>=5 and monitor.counts['status'] and len(panel.nodes)==4)
+            spin(lambda:monitor.counts['joint_states']>=5 and monitor.counts['status'] and len(panel.nodes)==len(dev.ids))
             self.assertEqual(set(sent), {m.HELLO,m.PING})
             self.assertEqual(monitor.latest['status'][1]['mode'],'desktop')
-            self.assertEqual(monitor.latest['joint_states'][1]['name'][-1],'can2_id5')
-            self.assertEqual(node.count_subscribers('/pico/fsm4/command'),1) # only monitor
+            self.assertEqual(monitor.latest['joint_states'][1]['name'][-1],'can2_id7' if group==7 else 'can3_id14')
+            self.assertEqual(node.count_subscribers('/pico/robot14/command'),1) # only monitor
             worker.submit('kd',350)
             spin(lambda:panel.kd_milli==350 and monitor.counts['local_command'])
             self.assertEqual(monitor.latest['local_command'][1]['kd'],.35)
+            worker.submit('enable', mid, 5)
+            spin(lambda:panel.nodes[mid]['phase']=='ACTIVE')
+            worker.submit('apply',mid,(.011,0,0,1,0))
+            def at_target():
+                status = monitor.latest['status'][1].get('position_tracking') or {}
+                return status.get('settled') and '已到位' in panel.limits_label['text']
+            spin(at_target)
+            self.assertEqual(monitor.latest['status'][1]['position_tracking']['tolerance_rad'],.012)
+            self.assertIn('1.2 Nm',panel.limits_label['text'])
+            worker.submit('mode',m.STANDBY)
+            spin(lambda:panel.nodes[mid]['phase']=='IDLE' and not monitor.latest['status'][1]['position_tracking'])
             dev.mode=4
             for _ in range(3):
                 dev.send(m.STOP_DEBUG, bytes([1,5,5,12,0,0,0,0,8,0]))
@@ -98,7 +121,7 @@ class Diagnostics(unittest.TestCase):
             print('ROS 2',monitor.counts, panel.status.get())
             panel.disconnect()
             spin(lambda:not worker.thread.is_alive() and not worker.relay.thread.is_alive())
-            spin(lambda:node.count_publishers('/pico/fsm4/status')==0)
+            spin(lambda:node.count_publishers('/pico/robot14/status')==0)
         finally:
             worker.close()
             worker.thread.join(2)

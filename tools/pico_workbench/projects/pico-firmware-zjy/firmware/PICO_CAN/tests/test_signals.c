@@ -59,12 +59,12 @@ int main(void)
     BoardFsm_Step(&fsm, t + 900, 0);
     assert(fsm.fault == BOARD_FSM_MODE_TIMEOUT);
     t += 900;
-    for (unsigned ms = 0; ms < 4000; ++ms) {
-        unsigned phase = ms % 2000;
+    for (unsigned ms = 0; ms < 10000; ++ms) {
+        unsigned phase = ms % 5000;
         check(t + ms, SIGNAL_NO_RC, false, phase % 250 < 125,
               phase < 100 || (250 <= phase && phase < 350));
     }
-    t += 4000;
+    t += 10000;
     BoardFsm_BeginGroup(&fsm, t, 0x3fff, true);
     check(t, SIGNAL_FSM, true, true, false);
     BoardFsm_Step(&fsm, t + 900, 0x007f);

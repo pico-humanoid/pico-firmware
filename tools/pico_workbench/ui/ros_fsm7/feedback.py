@@ -24,7 +24,7 @@ def valid(ids, f, health, nodes, latched, last_update, now):
     mask = m.member_mask(ids)
     return bool(not latched and f and f['members']==mask and f['acks']==mask
                 and not f['fault'] and not f['pending'] and health and now-last_update<=.5
-                and not health['can'][1][2] and
+                and not m.bus_fault(health['can'],ids) and
                 all(i in nodes and m.fresh(nodes[i], now, nodes[i]['phase']=='ACTIVE')
                     and not nodes[i]['faults'] and not nodes[i]['fault_word']
                     and nodes[i]['phase']!='FAULT' for i in ids))
@@ -34,7 +34,7 @@ def publish_group(node, rows, now):
     if any(n['phase'] not in ('IDLE','ACTIVE') or now-n['received']>.1 or
            n['received'] <= node.last_ids.get(n['id'],0) for n in rows):
         return
-    joint = JointState(name=[f"can2_id{n['id']}" for n in rows])
+    joint = JointState(name=[f"can{m.topology(n['id'])[0]}_id{n['id']}" for n in rows])
     joint.header.stamp = node.get_clock().now().to_msg()
     joint.position = [n['p'] for n in rows]
     joint.velocity = [n['v'] for n in rows]
@@ -47,9 +47,10 @@ def publish_group(node, rows, now):
 def main():
     # No serial handle, controller, ROS command subscriber or command publisher.
     rclpy.init(args=[])
-    node = rclpy.create_node('fsm4_desktop_feedback')
-    prefix = '/pico/fsm4'
-    ids = m.LEG_GROUPS['Robot14-FSM4']
+    mask = int(sys.argv[1],0) if len(sys.argv)>1 else 0x3fff
+    node = rclpy.create_node('robot14_desktop_feedback')
+    prefix = m.ROS_REAL
+    ids = m.group_ids(mask)
     status = node.create_publisher(String, prefix+'/status', 5)
     node.joints = node.create_publisher(JointState, prefix+'/joint_states', 5)
     node.last_ids = {}
@@ -73,6 +74,10 @@ def main():
             state = {k:row[k] for k in ('fsm','health','kd','latched','bad','fault')}
             state.update(mode='desktop',nodes=rows,ready=ready,active=None,
                          note=row['fault']['summary'] if row['fault'] else '普通调试窗口共享反馈')
+            # A shared desktop session may own several axes. Keep the per-axis
+            # observations in nodes and only promote an unambiguous single one.
+            tracks = [n['position_tracking'] for n in rows if n.get('position_tracking')]
+            state['position_tracking'] = tracks[0] if ready and not row['fault'] and len(tracks)==1 else None
             status.publish(json_msg(state))
             if ready:
                 publish_group(node, rows, now)

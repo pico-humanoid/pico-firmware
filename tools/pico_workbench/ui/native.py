@@ -32,13 +32,21 @@ def open_folder(path):
         subprocess.Popen(["xdg-open", str(path)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
+# Presentation only. Keep the complete catalog for old logs and standalone tools.
+LEGACY_APPS = frozenset({
+    "MotorFsm7", "McuSim", "Uart279", "Motor", "MotorEnable", "MotorTuning",
+    "MotorSpeed", "MotorDualSpeed", "MotorDualFault", "MotorPosition",
+    "MotorDualPosition", "MotorSyncPosition",
+})
+
+
 class Desktop:
     def __init__(self, root):
         self.root, self.manager, self.cursor, self.current = root, Manager(), 0, ""
         self.export_events=queue.Queue();self.export_thread=None
         from appearance import apply_theme
         apply_theme(root)
-        self.root.title("PICO 开发控制台 · 桌面版")
+        self.root.title("PICO 开发控制台 · Robot14")
         from console_style import configure, masthead, card, action, density
         configure(root, FONT)
         width = min(1320, root.winfo_screenwidth() - 40)
@@ -88,6 +96,7 @@ class Desktop:
         work, labs, utilities = [ttk.Frame(self.navigation, style="Desk.TFrame") for _ in range(3)]
         for page, title in zip((work, labs, utilities), ("工作台", "实验中心", "工具与资料")):
             self.navigation.add(page, text=title)
+        self.history_window = None
         self.action_buttons = {}
         actions={
             'vscode':('VS Code 项目',lambda:self.open_app('vscode')),
@@ -99,6 +108,7 @@ class Desktop:
             'waveshare':('微雪 USB-CAN',lambda:self.open_debug_app('waveshare')),
             'robstride':('灵足电机调试',lambda:self.open_debug_app('robstride')),
             'logs':('日志查看器',lambda:LogViewer(root)),
+            'history':('历史实验', self.open_history),
             'records':('实验记录',self.records),
             'references':('接线与使用说明',self.references),
             'package':('一键打包',self.export_portable),
@@ -111,11 +121,9 @@ class Desktop:
             'sync_position':('共同时间轴平滑轨迹',lambda:self.open_motor_enable('sync_position')),
             'fault':('反馈超时与联动停机',lambda:self.open_motor_enable('fault')),
             'board_fsm':('状态机单板验证',self.open_board_fsm),
-            'leg4':('单腿四电机状态机',lambda: self.open_robot14(leg=4)),
+            'robot14':('Robot14 · 电机状态机',self.open_robot14),
             'ros_monitor':('ROS 2 通信窗口',self.open_ros_monitor),
-            'leg3':('单腿三电机状态机',lambda: self.open_robot14(leg=3)),
-            'motor_fsm7':('七电机实机状态机',self.open_motor_fsm7),
-            'robot14':('Robot14 · 7 / 14 调参',self.open_robot14),
+            'motor_fsm7':('MF7 · 七电机文本协议',self.open_motor_fsm7),
             'rc_bench':('CH5 遥控台架 · 无电机',self.open_rc_bench),
             'signals':('MCU 状态与声光提示',self.show_signals),
             'pid_sim':('PID模拟电机 · ROS 2',self.open_pid_sim),
@@ -123,22 +131,21 @@ class Desktop:
             'uart279':('UART 279 字节基础验证',self.open_uart279),
         }
         actions["experiment_center"] = ("进入实验中心", lambda: self.navigation.select(labs))
+        self.actions = actions
         sections = {
             work: [
                 ("工程开发", "code", ("vscode", "cubemx", "project")),
                 ("固件与设备", "chip", ("build", "flash", "board")),
-                ("实验与诊断", "wave", ("experiment_center", "signals", "logs")),
+                ("实验与诊断", "wave", ("experiment_center", "logs", "signals")),
             ],
             labs: [
-                ("单机调试", "motor", ("tuning", "speed", "position")),
-                ("双机联调", "link", ("dual_tuning", "dual_speed", "dual_position", "sync_position")),
-                ("保护验证", "shield", ("fault", "board_fsm", "leg3", "leg4", "motor_fsm7", "robot14")),
-                ("上位机联调", "wave", ("pid_sim", "mcu_sim", "uart279", "rc_bench") + (() if tools.WINDOWS else ("ros_monitor",))),
+                ("电机控制", "motor", ("robot14",)),
+                ("无电机验证", "shield", ("board_fsm", "rc_bench")),
+                ("实验管理", "wave", ("history", "records")),
             ],
             utilities: [
-                ("日志与记录", "wave", ("logs", "records", "board")),
-                ("调试工具", "chip", ("waveshare", "robstride")),
                 ("资料与交付", "code", ("references", "package")),
+                ("调试工具", "chip", ("waveshare", "robstride")),
             ],
         }
         for page, groups in sections.items():
@@ -147,7 +154,7 @@ class Desktop:
                 panel = card(page, column, len(groups), title, icon)
                 for key in keys:
                     label, command = actions[key]
-                    button = action(panel, label, command, key == "experiment_center")
+                    button = action(panel, label, command, key in ("experiment_center", "robot14"))
                     self.action_buttons.setdefault(key, button)
         def fit_page(event=None):
             page = self.navigation.nametowidget(self.navigation.select())
@@ -217,7 +224,7 @@ class Desktop:
         self.console.insert("end", "PICO  ›  ", "prompt")
         self.console.insert("end", "控制台已就绪。编译、烧录或采集后，运行日志将在这里显示。\n")
         self.console.configure(state="disabled")
-        self.refresh_profiles('Motors-Read-1M')
+        self.refresh_profiles()
         self.refresh_ports()
         root.after(300, self.poll)
 
@@ -294,11 +301,11 @@ class Desktop:
         self.status.set("已选择无电机台架。编译和烧录后，点击「采集开发板日志」查看 RC_TEST 串口数据。")
 
     def open_ros_monitor(self):
-        from ros_fsm3.launch import start_monitor
-        prefix = '/pico/fsm3' if self.mode_id() == 'Robot14-FSM3' else '/pico/fsm4'
-        start_monitor(self.root, prefix)
+        from ros_fsm7.launch import start_monitor
+        from robot14_model import ROS_REAL
+        start_monitor(self.root, ROS_REAL)
 
-    def open_robot14(self, leg=None):
+    def open_robot14(self):
         panel = getattr(self, "robot14_panel", None)
         if panel is not None and not panel.closed:
             panel.window.lift()
@@ -307,13 +314,14 @@ class Desktop:
             messagebox.showinfo("任务运行中", "请先结束当前任务，再打开整机调参。", parent=self.root)
             return
         from robot14_tuning import Robot14Panel
-        selected = self.mode_id()
-        if leg in (3, 4):
-            selected = f"Robot14-FSM{leg}"
-        elif selected not in ("Robot14-FSM7", "Robot14-FSM14"):
-            selected = "Robot14-FSM7"
-        self.refresh_profiles(selected)
-        self.robot14_panel = Robot14Panel(self.root, preset=selected, on_build=self.build_robot14)
+        current = self.mode_id()
+        mode = current if current.startswith(("Robot14-Debug","Robot14-Release")) else "Robot14-Debug"
+        self.refresh_profiles(mode)
+        profile = catalog.profile(mode)
+        mask = int(profile["cmake_options"]["PICO_ROBOT_MEMBER_MASK"], 16)
+        self.robot14_panel = Robot14Panel(self.root, mask=mask, on_build=self.build_robot14,
+                                          on_profile=self.refresh_profiles)
+        self.robot14_panel.build_type.set(profile["build_type"])
         index = self.board_port.current()
         if index >= 0:
             for i, port in enumerate(self.robot14_panel.ports):
@@ -387,13 +395,84 @@ class Desktop:
         self.motor_panel=panel(self.root,self.manager,selected)
         return self.motor_panel
 
+    def open_history(self):
+        from console_style import card, action
+        from lab_style import header
+        if self.history_window is not None and self.history_window.winfo_exists():
+            self.history_window.deiconify()
+            self.history_window.lift()
+            return self.history_window
+        win = self.history_window = tk.Toplevel(self.root)
+        win.title("PICO · 历史实验")
+        win.minsize(840, 420)
+        header(win, "历史实验", "旧版工具与固件配置")
+        body = ttk.Frame(win, padding=16, style="Desk.TFrame")
+        body.pack(fill="both", expand=True)
+        ttk.Label(body, text="打开实验前请核对固件版本和 CAN 接线。旧版 MF7 与当前七电机固件的协议不同。",
+                  style="Hint.TLabel").pack(anchor="w", pady=(0, 12))
+        grid = ttk.Frame(body, style="Desk.TFrame")
+        grid.pack(fill="both", expand=True)
+        grid.rowconfigure(0, weight=1)
+        groups = [
+            ("单机调试", "motor", ("tuning", "speed", "position")),
+            ("双机联调", "link", ("dual_tuning", "dual_speed", "dual_position", "sync_position", "fault")),
+            ("早期验证", "wave", ("motor_fsm7", "pid_sim", "mcu_sim", "uart279") + (() if tools.WINDOWS else ("ros_monitor",))),
+        ]
+
+        def launch(command):
+            if self.exporting() or any(j.status == "running" for j in self.manager.jobs.values()):
+                messagebox.showinfo("任务运行中", "请等待当前任务结束。", parent=win)
+                return
+            win.withdraw()
+            command()
+
+        self.history_buttons = {}
+        for col, (title, icon, keys) in enumerate(groups):
+            grid.columnconfigure(col, weight=1, uniform="history")
+            group = card(grid, col, len(groups), title, icon)
+            for key in keys:
+                label, command = self.actions[key]
+                self.history_buttons[key] = action(group, label, lambda fn=command: launch(fn), False)
+
+        row = ttk.Frame(body, style="Desk.TFrame")
+        row.pack(fill="x", pady=(14, 0))
+        ttk.Label(row, text="历史固件", style="Field.TLabel").pack(side="left")
+        legacy = [p for p in catalog.profiles() if p["cmake_options"].get("PICO_APP") in LEGACY_APPS]
+        choice = ttk.Combobox(row, values=[p["name"] for p in legacy], state="readonly", width=36)
+        choice.pack(side="left", fill="x", expand=True, padx=10)
+        if legacy:
+            choice.current(next((i for i,p in enumerate(legacy) if p["id"] == self.mode_id()), 0))
+
+        def select():
+            self.refresh_profiles(legacy[choice.current()]["id"])
+            self.navigation.select(0)
+            self.status.set("已选择历史固件，未编译或烧录。")
+
+        ttk.Button(row, text="在工作台选择", style="Desk.TButton", command=lambda: launch(select),
+                   state="normal" if legacy else "disabled").pack(side="left")
+        ttk.Button(row, text="旧版资料", style="Desk.TButton",
+                   command=lambda: launch(lambda: self.references(legacy=True))).pack(side="left", padx=(8, 0))
+        return win
+
     def refresh_profiles(self, selected=None):
-        self.profiles = catalog.profiles()
+        self.profiles = [p for p in catalog.profiles()
+                         if p["id"] == selected or p["cmake_options"].get("PICO_APP") not in LEGACY_APPS]
+        if selected and selected.startswith(("Robot14-Debug-M","Robot14-Release-M")):
+            mask = int(catalog.profile(selected)["cmake_options"]["PICO_ROBOT_MEMBER_MASK"], 16)
+            self.profiles = [catalog.profile(catalog.robot_profile(mask, p["build_type"]))
+                             if p["id"] in ("Robot14-Debug","Robot14-Release") else p
+                             for p in self.profiles]
+        ids = {p["id"] for p in self.profiles}
+        if selected not in ids:
+            selected = "Robot14-Debug"
         self.mode["values"] = [p["name"] for p in self.profiles]
-        self.mode.current(next((i for i, p in enumerate(self.profiles) if p["id"] == (selected or 'Motors-Read-1M')), 0))
+        self.mode.current(next((i for i, p in enumerate(self.profiles) if p["id"] == selected), 0))
         self.change_mode()
 
     def change_mode(self, _event=None):
+        if (_event is not None and self.profile()["cmake_options"].get("PICO_APP") not in LEGACY_APPS
+                and any(p["cmake_options"].get("PICO_APP") in LEGACY_APPS for p in self.profiles)):
+            return self.refresh_profiles(self.mode_id())
         profile=self.profile();options=profile['cmake_options']
         if options.get('PICO_APP')=='Motor':
             ids=' / '.join(str(int(str(options[k]),0)) for k in ('PICO_MOTOR1_ID','PICO_MOTOR2_ID')[:int(options.get('PICO_MOTOR_COUNT',1))])
@@ -464,10 +543,10 @@ class Desktop:
             self.tip.set('已打开板端PID模拟电机实验；可勾选“显示 ROS 2 通信窗口”。')
         except (ImportError,OSError) as error:
             self.tip.set('当前控制台尚未加载ROS 2；正在用集成启动器打开实验。')
-            launcher=tools.ROOT/'ui'/'pid_sim/start.sh'
+            launcher=Path(__file__).resolve().parent/'pid_sim/start.sh'
             log_dir=tools.ROOT/'logs';log_dir.mkdir(exist_ok=True)
             with (log_dir/'pid_sim_start.log').open('a') as output:
-                tools.spawn(['/bin/bash',str(launcher)],stdout=output,stderr=subprocess.STDOUT,env=tools.environment())
+                subprocess.Popen(['/bin/bash',str(launcher)],stdout=output,stderr=subprocess.STDOUT)
 
     def open_mcu_sim(self):
         dialog = tk.Toplevel(self.root)
@@ -477,14 +556,14 @@ class Desktop:
         show_mcu_sim(dialog, self.start_mcu_sim).pack(fill="both", expand=True)
 
     def start_mcu_sim(self, kind):
-        if not any(profile["id"] == "McuSim" for profile in self.profiles):
+        if not any(profile["id"] == "McuSim" for profile in catalog.profiles()):
             messagebox.showerror("缺少固件", "此副本缺少实体 MCU 联调固件。", parent=self.root)
             return
         self.refresh_profiles("McuSim")
         self.start(kind)
 
     def start_uart279(self, kind):
-        if not any(profile["id"] == "Uart279" for profile in self.profiles):
+        if not any(profile["id"] == "Uart279" for profile in catalog.profiles()):
             messagebox.showerror("缺少固件", "此副本没有 UART279 固件源码。", parent=self.root)
             return
         self.refresh_profiles("Uart279")
@@ -496,7 +575,7 @@ class Desktop:
             if kind == "board" and self.mode_id() == "MotorFsm7":
                 return self.open_motor_fsm7()
             if kind == "board" and self.profile()["cmake_options"].get("PICO_APP") == "Robot14":
-                return self.open_robot14(leg={"Robot14-FSM3": 3, "Robot14-FSM4": 4}.get(self.mode_id()))
+                return self.open_robot14()
             if kind == "board" and self.mode_id() == "Uart279":
                 kind = "uart279"
             if kind == "board" and self.mode_id() == "McuSim":
@@ -571,7 +650,7 @@ class Desktop:
         active = [j for j in jobs if j.status == "running"]
         if self.exporting():active=[True]
         self.mode.configure(state="disabled" if active else "readonly")
-        for key in ('build','flash','package','tuning','speed','dual_speed','fault','position','dual_position','board_fsm','leg3','leg4','motor_fsm7','robot14','rc_bench'):
+        for key in ('build','flash','package','board','board_fsm','robot14','rc_bench','history'):
             self.action_buttons[key].configure(state="disabled" if active else "normal")
         self.root.after(500, self.poll)
 
@@ -705,15 +784,32 @@ class Desktop:
                 messagebox.showerror("保存失败", str(exc), parent=dialog)
         ttk.Button(frame, text="保存记录（原始自动结果保留）", command=save).grid(row=6, column=1, sticky="e")
 
-    def references(self):
+    def references(self, legacy=False):
         dialog = tk.Toplevel(self.root)
         dialog.title("接线与使用说明")
         dialog.geometry("1000x760")
         book = ttk.Notebook(dialog)
         book.pack(fill="both", expand=True, padx=12, pady=12)
-        for filename, title in [("Motor_CAN1.md", "当前电机接线"), ("RobStrideSPC_Adaptation.md", "官方控制库适配"), ("Motor_Tuning.md", "交互跟踪示波器"), ("wiring.json", "底板参考接线"),
-                                ("firmware.json", "固件功能"), ("device-read-validation.md", "设备验收说明")]:
-            path = tools.ROOT / ("docs" if filename.endswith('.md') and filename!='device-read-validation.md' else "ui/data") / filename
+        docs = tools.ROOT / "projects/pico-firmware-zjy/docs"
+        pages = [
+            (docs / "hardware/README.md", "CAN2 与整机接线"),
+            (docs / "Robot14_Tuning.md", "电机调试"),
+            (tools.ROOT / "ui/ros_fsm7/README.md", "ROS 2 通信"),
+            (tools.ROOT / "docs/RobStrideSPC_Adaptation.md", "控制库适配"),
+            (tools.ROOT / "ui/data/wiring.json", "底板参考接线"),
+            (docs.parent / "README.md", "固件功能"),
+            (tools.ROOT / "ui/data/device-read-validation.md", "设备验收说明"),
+        ]
+        if legacy:
+            pages.extend([
+                (tools.ROOT / "docs/Motor_CAN1.md", "旧 CAN1 接线"),
+                (tools.ROOT / "docs/Motor_Tuning.md", "交互跟踪示波器"),
+                (tools.ROOT / "ui/data/firmware.json", "旧固件资料"),
+            ])
+        for path, title in pages:
+            if not path.is_file():
+                continue
+            filename = path.name
             text = scrolledtext.ScrolledText(book, wrap="word", font=(FONT, 11))
             raw = path.read_text(encoding="utf-8")
             if filename == "wiring.json":

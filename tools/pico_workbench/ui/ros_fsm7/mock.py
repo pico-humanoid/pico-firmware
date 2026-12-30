@@ -5,13 +5,14 @@ from bridge import m, group_ids
 
 
 class Mock:
-    def __init__(self, group=3):
-        self.ids = group_ids(group)
+    def __init__(self, mask=0x3fff):
+        self.ids = group_ids(mask)
         self.mask = m.member_mask(self.ids)
         self.rx = bytearray()
         self.mode = 1
         self.kd = 600
         self.targets = {}
+        self.drives = {}
         self.next = 0
         self.online = False
         self.rejected = False
@@ -31,7 +32,7 @@ class Mock:
         else:
             assert token == 123
             if kind in (m.MODE,m.ENABLE,m.SET_KD):
-                self.send(m.ACK,bytes([kind,int(self.rejected),data[0] if kind!=m.SET_KD else 0]),seq)
+                self.send(m.ACK,bytes([kind,int(self.rejected),data[0] if kind!=m.SET_KD else 0]) + (data[2:] if kind==m.ENABLE and not self.rejected else b""),seq)
                 if not self.rejected:
                     if kind == m.MODE:
                         self.mode = data[0]
@@ -39,8 +40,13 @@ class Mock:
                     elif kind == m.ENABLE:
                         self.mode = 3
                         self.targets[data[0]] = m.ZERO
+                        self.drives[data[0]] = data[1] if len(data)>1 else 0
                     else:
                         self.kd, = struct.unpack('<H',data)
+            elif kind == m.DRIVE_SET:
+                i,drive,x = struct.unpack('<BBh',data)
+                assert i in self.targets and drive == self.drives[i]
+                self.targets[i] = (x,0,0,0,0) if drive==5 else (0,x,0,0,0)
             elif kind == m.SET:
                 mask, = struct.unpack_from('<H',data)
                 assert mask == m.member_mask(self.targets)
@@ -50,7 +56,7 @@ class Mock:
                 self.send(m.ACK,bytes([kind,0,data[0]]),seq)
                 self.targets.pop(data[0],None)
             else:
-                assert kind in (m.PING,m.KEEP_DAMPING)
+                assert kind in (m.PING,m.KEEP_DAMPING,m.SELECT)
         return len(wire)
 
     def read(self, size):
@@ -65,8 +71,8 @@ class Mock:
             self.send(m.KD_REPORT,struct.pack('<H',self.kd))
             for i in self.ids:
                 active = i in self.targets or self.mode == 2
-                self.send(m.NODE,m.NODE_DATA.pack(i,2,m.topology(i)[1]=="RS10P",11 if active else 0,
-                          15 if active else 7,0,0,0,0,0,0,250,
+                self.send(m.NODE,m.NODE_DATA.pack(i,m.topology(i)[0],m.topology(i)[1]=="RS10P",11 if active else 0,
+                          15 if active else 7,0,0,128|(self.drives.get(i,0) if active else 0),0,0,0,250,
                           *self.targets.get(i,m.ZERO),0,500 if active else 0,0,0,500 if active else 0),stamp)
         result = bytes(self.rx[:size])
         del self.rx[:size]

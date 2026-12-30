@@ -56,7 +56,14 @@ static void telemetry(void) {
     MotorNetwork_OnFrame(&n, robot_motor_config[i].bus, &f);
   }
   emit(&n, &devices, 0x7fff, 100); /* Active member mask, despite CAN3 traffic. */
-  n.fsm.required = 0x3fff;
+  for (unsigned i = 7; i < ROBOT_MOTOR_COUNT; ++i)
+    assert(!n.motors[i].feedback_seen);
+  MotorNetwork_Init(&n, 0, 0x3fff);
+  for (unsigned i = 0; i < ROBOT_MOTOR_COUNT; ++i) {
+    f.id = (2UL << 24) | (2UL << 22) | ((i + 1) << 8) | ROBOT_HOST_ID;
+    if (i == 6) f.id |= 0x21UL << 16;
+    MotorNetwork_OnFrame(&n, robot_motor_config[i].bus, &f);
+  }
   emit(&n, &devices, 0, 200); /* All fourteen; feedback exactly at the age limit. */
   n.motors[6].feedback_ms = 201;
   n.motors[0].position_seen = n.motors[0].velocity_seen = true;

@@ -23,19 +23,20 @@ class IntegrationTests(unittest.TestCase):
         for preset in presets[1:]:
             mode = preset['name']
             profile = catalog.profile(mode)
-            options = dict(base, **preset['cacheVariables'])
+            parent = next(p for p in presets if p['name'] == preset['inherits'])
+            options = {**base, **parent['cacheVariables'], **preset['cacheVariables']}
             self.assertEqual(profile['build_type'], options.pop('CMAKE_BUILD_TYPE'))
             self.assertEqual(profile['cmake_options'], options)
             self.assertEqual(root, tools.project_dir(mode))
             self.assertNotIn(tools.image_for(mode), outputs)
             outputs.add(tools.image_for(mode))
             path, entry = workspace.prepare(mode)
-            self.assertEqual(entry.name, 'rc_bench.c' if mode == 'RcBench' else 'robot_app.c')
+            self.assertEqual(entry.name, 'rc_bench.c' if mode.startswith('RcBench') else 'robot_app.c')
             self.assertTrue(entry.is_file())
             self.assertIn(mode, path.name)
         self.assertNotEqual(root, tools.project_dir('BoardFsm'))
         self.assertNotEqual(root, tools.project_dir('MotorFsm7'))
-        self.assertEqual(len(outputs), 5)
+        self.assertEqual(len(outputs), 4)
 
     def test_no_board_led_in_any_console_firmware(self):
         for project in {tools.project_dir(mode) for mode in ('Loopback', 'BoardFsm', 'RcBench')}:
@@ -73,9 +74,9 @@ class IntegrationTests(unittest.TestCase):
                 self.assertTrue(manager._do_board(job)['capture_only'])
             self.assertIn('state=DAMPING', (Path(folder)/job.files[0]).read_text())
             with self.assertRaisesRegex(ValueError, 'Robot14'):
-                manager._do_board(engine.Job('board', 'Robot14-FSM7'))
+                manager._do_board(engine.Job('board', 'Robot14-Debug-M007F'))
 
-    def test_three_motor_panel_no_checkbox(self):
+    def test_seven_motor_panel_no_checkbox(self):
         import time
         from unittest.mock import Mock
         from robot14_tuning import Robot14Panel, DAMPING
@@ -83,12 +84,12 @@ class IntegrationTests(unittest.TestCase):
         root.withdraw()
         try:
             with patch('robot14_tuning.ports', return_value=[]):
-                panel = Robot14Panel(root, preset='Robot14-FSM3')
+                panel = Robot14Panel(root, mask=0x007f)
             self.assertIsNone(panel.operator)
             panel.worker = Mock()
             panel.connected = True
-            panel.fsm = dict(members=11, state='ZERO_TORQUE', pending=False)
-            panel.nodes = {i: dict(phase='IDLE', received=time.monotonic(), flags=3,
+            panel.fsm = dict(members=127, state='ZERO_TORQUE', pending=False)
+            panel.nodes = {i: dict(id=i, faults=0, fault_word=0, phase='IDLE', received=time.monotonic(), flags=3,
                                    v=0, p_age=0, v_age=0) for i in panel.ids}
             with patch('robot14_tuning.messagebox.showwarning') as warning, \
                     patch('robot14_tuning.messagebox.askyesno', return_value=False) as ask:
@@ -115,14 +116,14 @@ class IntegrationTests(unittest.TestCase):
         root.withdraw()
         try:
             with patch('robot14_tuning.ports', return_value=[]):
-                p = Robot14Panel(root, preset='Robot14-FSM3')
+                p = Robot14Panel(root, mask=0x007f)
             self.assertTrue(p.kd_apply.instate(['disabled']))
             p.worker = Mock(events=queue.Queue())
             p.connected = True
             p.health = {}
             p.health_received = p.fsm_received = time.monotonic()
-            p.fsm = dict(members=11, state='ZERO_TORQUE', pending=False)
-            p.nodes = {i: dict(phase='IDLE', received=time.monotonic(), flags=3,
+            p.fsm = dict(members=127, state='ZERO_TORQUE', pending=False)
+            p.nodes = {i: dict(id=i, faults=0, fault_word=0, phase='IDLE', received=time.monotonic(), flags=3,
                                v=0, p_age=0, v_age=0) for i in p.ids}
             p.event('kd', 450)
             self.assertEqual(p.kd_slider.get(), .45)
@@ -146,44 +147,45 @@ class IntegrationTests(unittest.TestCase):
         finally:
             root.destroy()
 
-    def test_four_motor_routing(self):
+    def test_seven_motor_routing(self):
         root = tk.Tk()
         root.withdraw()
         try:
             with patch('native.ports', return_value=[]), patch('robot14_tuning.ports',return_value=[]):
                 app = native.Desktop(root)
-                app.action_buttons['leg4'].invoke()
+                app.refresh_profiles('Robot14-Debug-M007F')
+                app.action_buttons['robot14'].invoke()
                 panel = app.robot14_panel
-                self.assertEqual(panel.mask, 0x1b)
-                self.assertEqual(app.mode_id(), 'Robot14-FSM4')
-                self.assertEqual(panel.motor_combo['values'], ('1','2','4','5'))
-                self.assertEqual(panel.table.get_children(), ('1','2','4','5'))
+                self.assertEqual(panel.mask, 0x7f)
+                self.assertEqual(app.mode_id(), 'Robot14-Debug-M007F')
+                self.assertEqual(panel.motor_combo['values'], tuple('1234567'))
+                self.assertEqual(panel.table.get_children(), tuple('1234567'))
                 self.assertTrue(panel.kd_apply.instate(['disabled']))
                 with patch('robot14_tuning.subprocess.Popen') as start:
                     start.return_value.poll.return_value = 0
                     panel.launch_ros('sim')
-                    self.assertEqual(start.call_args.args[0][-3:], ['sim','--group','4'])
+                    self.assertEqual(start.call_args.args[0][-3:], ['sim','--mask','0x7f'])
                 panel.close()
         finally:
             root.destroy()
 
     def test_leg_guards(self):
         from types import SimpleNamespace
-        from robot14_model import Action, check_leg_action, LEG_GROUPS
-        preset, mask, excluded = 'Robot14-FSM3', 11, 5
-        ids = LEG_GROUPS[preset]
+        from robot14_model import Action, check_leg_action, group_ids
+        preset, mask, excluded = 'Robot14-Debug-M007F', 127, 8
+        ids = group_ids(mask)
         core = SimpleNamespace(fsm=None, fsm_rx=1, nodes={}, deadlines={}, stopping={})
         mode = Action('mode', (2,))
-        for core.fsm in (None, dict(members=0x7f), dict(members=0x3fff)):
+        for core.fsm in (None, dict(members=0x3f), dict(members=0x3fff)):
             with self.assertRaises(ValueError):
                 check_leg_action(core, mode, 1, ids)
-        core.fsm = dict(members=mask)
+        core.fsm = dict(members=mask, pending=False, state="ZERO_TORQUE")
         check_leg_action(core, mode, 1, ids)
         for action, now in [(mode, 2), (Action('enable', (excluded, 10)), 1),
                             (Action('enable_all', (ids, 10)), 1)]:
             with self.assertRaises(ValueError):
                 check_leg_action(core, action, now, ids)
-        core.nodes = {i: dict(phase='IDLE', received=1, flags=3, v=0, p_age=0, v_age=0)
+        core.nodes = {i: dict(id=i, faults=0, fault_word=0, phase='IDLE', received=1, flags=3, v=0, p_age=0, v_age=0)
                       for i in ids}
         check_leg_action(core, Action('enable_all', (ids, 10)), 1, ids)
 
@@ -193,25 +195,28 @@ class IntegrationTests(unittest.TestCase):
         try:
             with patch('native.ports', return_value=[]), patch('robot14_tuning.ports', return_value=[]):
                 app = native.Desktop(root)
-                self.assertTrue({'pid_sim','mcu_sim','uart279','motor_fsm7','board_fsm','robot14','rc_bench',
-                                 'speed','position','dual_tuning','dual_position','signals'} <= app.action_buttons.keys())
+                self.assertTrue({'history','board_fsm','robot14','rc_bench','signals'} <= app.action_buttons.keys())
+                app.action_buttons['history'].invoke()
+                self.assertTrue({'pid_sim','mcu_sim','uart279','motor_fsm7','speed','position',
+                                 'dual_tuning','dual_position'} <= app.history_buttons.keys())
+                app.history_window.destroy()
                 app.action_buttons['rc_bench'].invoke()
                 self.assertEqual(app.mode_id(), 'RcBench')
                 guide = app.show_signals()
                 guide.destroy()
-                app.refresh_profiles('Robot14-FSM14')
+                app.refresh_profiles('Robot14-Debug')
                 with patch.object(app.manager, 'start') as start:
                     panel = app.start('board')
-                    self.assertEqual(panel.preset.get(), 'Robot14-FSM14')
+                    self.assertEqual(panel.profile_id(), 'Robot14-Debug')
                     self.assertIsNone(panel.worker)
                     start.assert_not_called()
-                    panel.preset.set('Robot14-FSM7')
-                    job = engine.Job('build', 'Robot14-FSM7')
+                    panel.set_members(list(range(1,8)))
+                    job = engine.Job('build', 'Robot14-Debug-M007F')
                     job.status = 'pass'
                     start.return_value = job
                     panel.build()
-                    start.assert_called_once_with('build', 'Robot14-FSM7')
-                    self.assertEqual(app.mode_id(), 'Robot14-FSM7')
+                    start.assert_called_once_with('build', 'Robot14-Debug-M007F')
+                    self.assertEqual(app.mode_id(), 'Robot14-Debug-M007F')
                     panel.window.after_cancel(panel.timer)
                     panel.poll()
                     self.assertFalse(panel.building)
@@ -219,14 +224,14 @@ class IntegrationTests(unittest.TestCase):
                     panel.close()
                     self.assertTrue(panel.closed)
                     self.assertIsNone(root.grab_current())
-                    key, preset, ids = 'leg3', 'Robot14-FSM3', ('1', '2', '4')
+                    key, preset, ids = 'robot14', 'Robot14-Debug-M007F', tuple('1234567')
                     app.action_buttons[key].invoke()
                     panel = app.robot14_panel
                     self.assertEqual(app.mode_id(), preset)
                     self.assertEqual(panel.table.get_children(), ids)
                     self.assertEqual(panel.motor_combo['values'], ids)
                     self.assertIsNone(panel.worker)
-                    panel.fsm = dict(members=0x7f)
+                    panel.fsm = dict(members=0x3f)
                     import time
                     panel.fsm_received = time.monotonic()
                     panel.window.after_cancel(panel.timer)

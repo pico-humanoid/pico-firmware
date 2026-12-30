@@ -48,7 +48,16 @@ void RobotLink_Init(RobotLink *l, const uint8_t uid[12], uint32_t seed) {
   l->seed = seed;
   l->selected = 1;
 }
+/* RC can take over before this tick's UART bytes are processed. The old
+   workbench lease must no longer own the drives or cancel their damping. */
+static void retire_debug(RobotLink *l, const MotorNetwork *n, uint32_t now) {
+  if (n->damping_takeover && l->controlled) {
+    l->controlled = 0;
+    l->next_state = now;
+  }
+}
 void RobotLink_TransportFault(RobotLink *l, MotorNetwork *n, uint32_t now, uint8_t detail) {
+  retire_debug(l, n, now);
   l->bad_frames++;
   l->used = 0;
   if ((l->controlled && driving(n)) ||
@@ -114,7 +123,7 @@ static bool batch(MotorNetwork *n, const uint8_t *p, uint16_t size,
       uint16_t age = (uint16_t)(now - m->feedback_ms);
       uint16_t cmd_age = (uint16_t)(now - m->command_ms);
       CanFrame f;
-      if (!RsMotor_Command(&robot_motor_config[i], &commands[i], &f))
+      if (m->drive || fabsf(v[1]) > (m->speed.mit ? m->speed.mit / 1000.f : 1.f) || !RsMotor_Command(&robot_motor_config[i], &commands[i], &f))
         return set_fail(SET_REASON_COMMAND, i, age, cmd_age, 0);
       if (m->phase == MOTOR_ACTIVE) {
         float effort = fabsf(v[2]) + v[3] * fabsf(v[0] - m->feedback.position) +
@@ -123,7 +132,7 @@ static bool batch(MotorNetwork *n, const uint8_t *p, uint16_t size,
           return set_fail(SET_REASON_NOT_SEEN, i, age, cmd_age, effort);
         if (now - m->feedback_ms > ROBOT_FEEDBACK_TIMEOUT_MS)
           return set_fail(SET_REASON_AGE, i, age, cmd_age, effort);
-        if (effort > 2.0f)
+        if (!(effort <= RsMotor_TorqueLimit(robot_motor_config[i].model)))
           return set_fail(SET_REASON_EFFORT, i, age, cmd_age, effort);
       } else {
         if (m->phase == MOTOR_IDLE || m->phase == MOTOR_FAULT ||
@@ -160,6 +169,13 @@ static void debug_frame(RobotLink *l, MotorNetwork *n, uint32_t now,
   if (kind == 1U && reason == MOTOR_STOP_SET_REJECT) d[8] = l->reject_detail;
   (void)emit(l, R14_DEBUG, now, d, sizeof(d), write, ctx);
 }
+static bool speed_valid(const RobotSpeed *s, RsModel model) {
+  unsigned max = model == RS_MODEL_00 ? 32767U : 13000U;
+  return s->mit && s->mit <= max && s->csp && s->csp <= max &&
+         s->velocity && s->velocity <= max && s->accel && s->accel <= 20000U &&
+         s->feedback >= 50 && s->feedback <= max &&
+         s->native_feedback >= 50 && s->native_feedback <= max;
+}
 static void process(RobotLink *l, MotorNetwork *n, uint32_t now,
                     RobotLinkWrite write, void *ctx) {
   const uint8_t *b = l->bytes, *p = b + 14;
@@ -167,6 +183,7 @@ static void process(RobotLink *l, MotorNetwork *n, uint32_t now,
   uint32_t seq = u32(b + 6), token = u32(b + 10);
   uint8_t type = b[3];
   bool ok = false;
+  retire_debug(l, n, now);
   if (type == R14_STOP && !len) {
     MotorNetwork_StopAllCode(n, now, MOTOR_STOP_REQUEST, 0);
     l->controlled = 0;
@@ -182,6 +199,7 @@ static void process(RobotLink *l, MotorNetwork *n, uint32_t now,
       l->sequence = 0;
       l->controlled = 0;
       l->session = true;
+      l->grouped = seq == R14_HELLO_GROUPED && __builtin_popcount(n->fsm.required) > 7;
       l->latched_reported = false;
     }
     l->host_ms = now;
@@ -197,10 +215,26 @@ static void process(RobotLink *l, MotorNetwork *n, uint32_t now,
   } else if (l->session && token == l->token && seq != 0 &&
              (int32_t)(seq - l->sequence) > 0) {
     l->sequence = seq;
+    if (n->damping_takeover &&
+        (type == R14_SET || type == R14_NATIVE_SET || type == R14_ENABLE || type == R14_DISABLE)) {
+      /* A late debug batch must neither replace damping nor trigger the
+         client's ordinary rejection -> global STOP path. STOP stays live. */
+      uint8_t ack[3] = {type, R14_ACK_RETIRED, len == 1 ? p[0] : 0};
+      l->rejected++;
+      (void)emit(l, R14_ACK, seq, ack, sizeof(ack), write, ctx);
+      return;
+    }
     if (type == R14_PING && !len)
       ok = true;
-    else if (type == R14_ENABLE && len == 1 && p[0] >= 1 && p[0] <= 14) {
-      ok = MotorNetwork_Enable(n, p[0], now);
+    else if (type == R14_ENABLE && (len == 1 || (len == 2 && (p[1] == 2 || p[1] == 5)) ||
+             (len == 14 && (p[1] == 0 || p[1] == 2 || p[1] == 5))) &&
+             p[0] >= 1 && p[0] <= 14) {
+      RobotSpeed speed = {0};
+      if (len == 14)
+        speed = (RobotSpeed){u16(p+2),u16(p+4),u16(p+6),u16(p+8),u16(p+10),u16(p+12)};
+      ok = (len != 14 || speed_valid(&speed, robot_motor_config[p[0]-1].model)) &&
+           MotorNetwork_EnableDrive(n, p[0], len == 1 ? 0 : p[1], now);
+      if (ok && len == 14) n->motors[p[0]-1].speed = speed;
       if (ok) {
         l->controlled |= (uint16_t)(1U << (p[0] - 1));
         l->selected = p[0];
@@ -210,15 +244,33 @@ static void process(RobotLink *l, MotorNetwork *n, uint32_t now,
            MotorNetwork_Disable(n, p[0], now);
       /* Keep ownership until STOP_WAIT has actually confirmed idle. */
     } else if (type == R14_SELECT && len == 1 && p[0] >= 1 && p[0] <= 14 &&
-               (!Robot_IsSingleLeg(n->fsm.required) || (n->fsm.required & (1U << (p[0] - 1))))) {
+               ((n->fsm.required & (1U << (p[0] - 1))))) {
       l->selected = p[0];
       ok = true;
     } else if (type == R14_SET_KD && len == 2) {
       ok = !l->controlled && MotorNetwork_SetDampingKd(n, u16(p), now);
     } else if (type == R14_MODE && len == 1) {
       ok = MotorNetwork_RequestMode(n, (BoardFsmMode)p[0], MODE_LINK, now);
+      retire_debug(l, n, now);
     } else if (type == R14_KEEP_DAMPING && !len) {
       ok = MotorNetwork_KeepDamping(n, MODE_LINK, now);
+    } else if (type == R14_NATIVE_SET) {
+      uint8_t id = len ? p[0] : 0;
+      uint8_t reason;
+      if (len != 4) reason = DRIVE_SIZE;
+      else if (id < 1 || id > ROBOT_MOTOR_COUNT) reason = DRIVE_BAD_ID;
+      else if (l->controlled != (1U << (id-1))) reason = DRIVE_WRONG_OWNER;
+      else reason = MotorNetwork_TryDrive(n, id, p[1], (int16_t)u16(p+2), now);
+      ok = reason == 0;
+      if (!ok && !n->fault_latched) {
+        set_reason = reason;
+        set_motor = id;
+        set_effort_milli = len == 4 ? (int16_t)u16(p+2) : 0;
+        l->reject_detail = reason;
+        debug_frame(l, n, now, 2, write, ctx);
+        if (l->controlled && driving(n))
+          MotorNetwork_StopAllCode(n, now, MOTOR_STOP_SET_REJECT, id);
+      }
     } else if (type == R14_SET) {
       if (len < 2 || (u16(p) & ~l->controlled))
         set_fail(SET_REASON_MASK, 0, 0, 0, 0);
@@ -236,9 +288,16 @@ static void process(RobotLink *l, MotorNetwork *n, uint32_t now,
   }
   if (!ok)
     l->rejected++;
-  if (type != R14_PING && type != R14_SELECT && (type != R14_KEEP_DAMPING || !ok) && (type != R14_SET || !ok)) {
-    uint8_t ack[3] = {type, ok ? 0 : 1, len == 1 ? p[0] : 0};
-    (void)emit(l, R14_ACK, seq, ack, 3, write, ctx);
+  if (type != R14_PING && type != R14_SELECT && (type != R14_KEEP_DAMPING || !ok) && ((type != R14_SET && type != R14_NATIVE_SET) || !ok)) {
+    uint8_t ack[15] = {type, ok ? 0 : 1, (len == 1 || (type == R14_ENABLE && len >= 2)) ? p[0] : 0};
+    unsigned size = 3;
+    if (ok && type == R14_ENABLE && len == 14) {
+      const RobotSpeed *s = &n->motors[p[0]-1].speed;
+      w16(ack+3,s->mit); w16(ack+5,s->csp); w16(ack+7,s->velocity);
+      w16(ack+9,s->accel); w16(ack+11,s->feedback); w16(ack+13,s->native_feedback);
+      size = sizeof(ack);
+    }
+    (void)emit(l, R14_ACK, seq, ack, size, write, ctx);
   }
 }
 void RobotLink_Feed(RobotLink *l, MotorNetwork *n, uint8_t byte, uint32_t now,
@@ -284,45 +343,46 @@ static uint16_t age(uint32_t now, uint32_t then, bool seen) {
   uint32_t a = now - then;
   return !seen || a > 65534 ? 65535 : (uint16_t)a;
 }
-static int32_t milli(float f) {
-  if (!isfinite(f))
-    return 0;
-  double d = (double)f * 1000.0;
-  if (d > 2147483647.0)
-    return INT32_MAX;
-  if (d < -2147483648.0)
-    return INT32_MIN;
-  return (int32_t)d;
-}
-static void node(RobotLink *l, MotorNetwork *n, unsigned i, uint32_t now,
-                 RobotLinkWrite write, void *ctx) {
+static void encode_node(MotorNetwork *n, unsigned i, uint32_t now, uint8_t *b) {
   RobotMotor *m = &n->motors[i];
   const RsMotorConfig *c = &robot_motor_config[i];
-  uint8_t b[46] = {
-      c->id, c->bus,           (uint8_t)c->model,  (uint8_t)m->phase,
-      0,     m->feedback.mode, m->feedback.faults, 0};
+  b[0] = c->id;
+  b[1] = c->bus;
+  b[2] = (uint8_t)c->model;
+  b[3] = (uint8_t)m->phase;
+  b[5] = m->feedback.mode;
+  b[6] = m->feedback.faults;
+  b[7] = 0x80U | m->drive;
   bool active = m->phase == MOTOR_ACTIVE;
   b[4] = (m->position_seen ? 1 : 0) | (m->velocity_seen ? 2 : 0) |
          (m->feedback_seen ? 4 : 0) | (active ? 8 : 0);
   w32(b + 8,
-      (uint32_t)milli(active ? m->feedback.position : m->measured_position));
+      (uint32_t)MotorNetwork_Milli(active ? m->feedback.position : m->measured_position));
   w32(b + 12,
-      (uint32_t)milli(active ? m->feedback.velocity : m->measured_velocity));
-  w32(b + 16, (uint32_t)milli(m->feedback.torque));
-  w16(b + 20, (uint16_t)(milli(m->feedback.temperature) / 100));
+      (uint32_t)MotorNetwork_Milli(active ? m->feedback.velocity : m->measured_velocity));
+  w32(b + 16, (uint32_t)MotorNetwork_Milli(m->feedback.torque));
+  w16(b + 20, (uint16_t)(MotorNetwork_Milli(m->feedback.temperature) / 100));
   const float v[5] = {m->command.position, m->command.velocity,
                       m->command.torque, m->command.kp, m->command.kd};
   for (unsigned k = 0; k < 5; k++)
-    w16(b + 22 + 2 * k, (uint16_t)(int16_t)milli(v[k]));
+    w16(b + 22 + 2 * k, (uint16_t)(int16_t)MotorNetwork_Milli(v[k]));
+  if (active && m->drive)
+    w16(b + (m->drive == 5 ? 22 : 24), (uint16_t)(int16_t)MotorNetwork_Milli(m->confirmed_ref));
   w16(b + 32, age(now, m->feedback_ms, m->feedback_seen));
   w16(b + 34, age(now, m->position_ms, m->position_seen));
   w32(b + 36, m->fault_word);
   w32(b + 40, m->warning_word);
   w16(b + 44, age(now, m->velocity_ms, m->velocity_seen));
-  (void)emit(l, R14_NODE, now, b, 46, write, ctx);
+}
+static void node(RobotLink *l, MotorNetwork *n, unsigned i, uint32_t now,
+                 RobotLinkWrite write, void *ctx) {
+  uint8_t b[46];
+  encode_node(n, i, now, b);
+  (void)emit(l, R14_NODE, now, b, sizeof(b), write, ctx);
 }
 void RobotLink_Step(RobotLink *l, MotorNetwork *n, const RobotLinkHealth *h,
                     uint32_t now, RobotLinkWrite write, void *ctx) {
+  retire_debug(l, n, now);
   for (unsigned i = 0; i < 14; i++)
     if (n->motors[i].phase == MOTOR_IDLE)
       l->controlled &= (uint16_t) ~(1U << i);
@@ -337,27 +397,43 @@ void RobotLink_Step(RobotLink *l, MotorNetwork *n, const RobotLinkHealth *h,
     l->latched_reported = true;
     debug_frame(l, n, now, 1, write, ctx);
   }
-  if (due(now, l->next_node)) {
-    if (Robot_IsSingleLeg(n->fsm.required)) {
+  if (due(now, l->next_node) && (n->fsm.required & 0x3FFFU)) {
+    /* At 115200 8N1, 154 B / 16 ms leaves room for health and diagnostics.
+       Even 14 nodes fit in five packets (80 ms) without relaxing freshness. */
+    uint8_t payload[3 * 46];
+    unsigned count = l->grouped ? 3 : 1;
+    for (unsigned k = 0; k < count; ++k) {
       while (!(n->fsm.required & (1U << l->cursor)))
         l->cursor = (l->cursor + 1) % ROBOT_MOTOR_COUNT;
+      encode_node(n, l->cursor, now, payload + k * 46);
+      l->cursor = (l->cursor + 1) % ROBOT_MOTOR_COUNT;
     }
-    node(l, n, l->cursor, now, write, ctx);
-    l->cursor = (l->cursor + 1) % 14;
-    l->next_node = now + 10;
+    (void)emit(l, l->grouped ? R14_NODES : R14_NODE, now, payload, count * 46, write, ctx);
+    l->next_node = now + (l->grouped ? 16 : 10);
   }
   if (due(now, l->next_selected)) {
-    node(l, n, l->selected - 1U, now, write, ctx);
-    l->next_selected = now + 40;
+    if (!l->grouped && (n->fsm.required & (1U << (l->selected - 1U))))
+      node(l, n, l->selected - 1U, now, write, ctx);
+    uint8_t diag_id = n->motors[13].phase == MOTOR_ACTIVE ? 14 : 7;
+    RobotMotor *axis = &n->motors[diag_id-1];
+    if (axis->phase == MOTOR_ACTIVE && axis->drive == 5 && axis->iq_seen) {
+      uint8_t data[23] = {diag_id};
+      w16(data+1, age(now,axis->iq_ms,true));
+      memcpy(data+3,&axis->current_limit,4);
+      memcpy(data+7,&axis->iq,4);
+      memcpy(data+11,axis->gains,12);
+      (void)emit(l,R14_CSP_DIAG,now,data,sizeof(data),write,ctx);
+    }
+    l->next_selected = now + (l->grouped ? 80 : 40);
   }
   if (due(now, l->next_state)) {
     uint8_t mode[9] = {(uint8_t)n->fsm.state, (uint8_t)n->fsm.target,
                        n->fsm.pending, (uint8_t)n->fsm.fault};
     w16(mode + 4, n->fsm.required);
     w16(mode + 6, n->fsm.acks);
-    mode[8] = n->disarm_confirmed;
+    mode[8] = (n->disarm_confirmed ? 1U : 0U) | (n->rc_owns_modes ? 2U : 0U);
     (void)emit(l, R14_FSM, now, mode, sizeof(mode), write, ctx);
-    if (Robot_IsSingleLeg(n->fsm.required)) {
+    if (n->fsm.required) {
       uint8_t kd[2];
       w16(kd, n->damping_kd_milli);
       (void)emit(l, R14_KD, now, kd, sizeof(kd), write, ctx);

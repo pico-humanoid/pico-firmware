@@ -8,17 +8,20 @@ from rclpy.executors import SingleThreadedExecutor, ExternalShutdownException
 from std_msgs.msg import String
 from bridge import Bridge, serial_port, m
 from mock import Mock
-from ros_fsm3.launch import start_monitor
+from ros_fsm7.launch import start_monitor
 
 
 class Panel:
-    def __init__(self, root, client, prefix, mode, group=3):
+    def __init__(self, root, client, prefix, mode, mask, session):
         from appearance import apply_theme
         apply_theme(root)
         self.root = root
-        ids = m.LEG_GROUPS[f'Robot14-FSM{group}']
-        root.title(f'PICO  ·  ROS 2 单腿联调  ·  FSM{group}')
+        self.ids = ids = m.group_ids(mask)
+        self.session = session
+        buses = ' / '.join(f'CAN{b}' for b in sorted({m.topology(i)[0] for i in ids}))
+        root.title('PICO  ·  Robot14  ·  ROS 2 电机联调')
         self.data = {}
+        self.signature = m.SIGNATURE
         self.last = 0
         self.stream = None
         self.closing = False
@@ -31,16 +34,21 @@ class Panel:
         line = ttk.Frame(body)
         line.pack(fill='x')
         ttk.Button(line, text='ROS 2 通信窗口', command=lambda: start_monitor(root, prefix)).pack(side='right')
-        ttk.Label(line,text='ROS 2   /   MCU   /   CAN2      '+label,font=('',16,'bold')).pack(anchor='w')
-        ttk.Label(body,text=prefix+f"   ·   RS00 × 2   /   RS10P × {group-2}   ·   ID " + '、'.join(map(str,ids))).pack(anchor='w',pady=6)
+        ttk.Label(line,text='ROS 2   /   MCU   /   '+buses+'      '+label,font=('',16,'bold')).pack(anchor='w')
+        ttk.Label(body,text=prefix+f"   ·   {len(ids)} 台   ·   ID " + '、'.join(map(str,ids))).pack(anchor='w',pady=6)
         self.state = tk.StringVar(value='正在等待 ROS 2 状态')
         ttk.Label(body,textvariable=self.state,font=('',12,'bold')).pack(anchor='w',pady=8)
         cols = ['ID','状态','位置 rad','速度 rad/s','力矩 Nm','温度 °C','板端目标 p / v / τ / Kp / Kd']
-        self.tree = ttk.Treeview(body,columns=cols,show='headings',height=group)
+        table = ttk.Frame(body)
+        table.pack(fill='x')
+        self.tree = ttk.Treeview(table,columns=cols,show='headings',height=min(len(ids), 8))
+        scroll = ttk.Scrollbar(table,orient='vertical',command=self.tree.yview)
+        self.tree.configure(yscrollcommand=scroll.set)
+        scroll.pack(side='right',fill='y')
         for k,w in zip(cols,[48,114,94,99,87,80,287]):
             self.tree.heading(k,text=k)
             self.tree.column(k,width=w,anchor='center')
-        self.tree.pack(fill='x')
+        self.tree.pack(side='left',fill='x',expand=True)
         self.note = tk.StringVar()
         ttk.Label(body,textvariable=self.note,wraplength=810).pack(anchor='w',pady=10)
         if self.pub:
@@ -60,6 +68,13 @@ class Panel:
             self.mid.current(0)
             self.mid.pack(side='left')
             ttk.Button(row,text='单台使能 · 10 秒',command=lambda:self.send('enable',id=int(self.mid.get()))).pack(side='left',padx=4)
+            def edit_limits():
+                mid = int(self.mid.get())
+                m.guards.editor(root, mid, m.topology(mid)[1], m.torque_limit(mid))
+            ttk.Button(bar, text='速度与运动保护', command=edit_limits).pack(side='right')
+            self.limits = ttk.Label(body, text='等待固件版本')
+            self.limits.pack(anchor='w')
+            self.mid.bind('<<ComboboxSelected>>', self.show_limits)
             self.fields = []
             for key in ['p','v','τ','Kp','Kd']:
                 ttk.Label(row,text=key).pack(side='left',padx=3)
@@ -77,15 +92,29 @@ class Panel:
         self.closing = True
         self.root.after_cancel(self.pulse_timer)
 
+    def show_limits(self, event=None):
+        mid = int(self.mid.get())
+        value = self.data.get('torque_limits', {}).get(str(mid))
+        speed = self.data.get('mit_limits',{}).get(str(mid),.2)
+        self.limits.configure(text=m.torque_info(mid, ros=True, signature=self.signature, limit=value)
+                              + f' · ROS 2 ±{speed:g} rad/s')
+
     def update(self,msg):
         data = json.loads(msg.data)
+        if data.get('session') != self.session:
+            return
         if data['session'] != self.data.get('session') or not data['active']:
             self.stream = None
         self.last = time.monotonic()
-        self.data = data
+        previous, self.data = self.data, data
+        if self.pub and data.get('signature') and (data['signature'] != previous.get('signature')
+                or data.get('torque_limits') != previous.get('torque_limits')):
+            self.signature = data['signature']
+            self.show_limits()
         f = data['fsm'] or {}
         can = data['health'].get('can')
-        fault = 'CAN2 Bus-Off' if can and can[1][2] else '反馈有效' if data['ready'] else '等待有效反馈'
+        bad = can and m.bus_fault(can, self.ids)
+        fault = f'CAN{bad} Bus-Off' if bad else '反馈有效' if data['ready'] else '等待有效反馈'
         self.state.set(f"{f.get('state','等待握手')}   ·   {fault}   ·   ACK {f.get('acks',0):04X}   ·   Kd {data['kd']/1000 if data['kd'] is not None else '—'}   ·   坏帧 {data['bad']}")
         tracking = data.get('position_tracking')
         self.note.set(tracking['label'] if tracking and not data['fault'] else data['note'])
@@ -115,9 +144,12 @@ class Panel:
             return
         try:
             vals = [float(f.get()) for f in self.fields]
-            m.target(vals)
+            position = next(n['p'] for n in self.data['nodes'] if n['id']==i)
+            m.ros_target(vals, position, i, self.signature,self.data.get('mit_limits',{}).get(str(i),.2))
         except ValueError as exc:
-            messagebox.showerror('目标',str(exc))
+            self.stream = None
+            self.send('standby')
+            messagebox.showerror('目标',str(exc)+'。已取消目标并请求待机，请核对板端确认。')
             return
         self.stream = dict(id=i,values=vals)
 
@@ -138,26 +170,40 @@ class Panel:
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('mode',choices=['sim','read','control'],default='sim',nargs='?')
-    ap.add_argument('--group',type=int,choices=(3,4),default=3)
+    ap.add_argument('--group',type=int,choices=(7,14),help=argparse.SUPPRESS)
+    ap.add_argument('--mask', type=lambda s: int(s,0))
     ap.add_argument('--port',default='/dev/ttyACM0')
     ap.add_argument('--headless',action='store_true')
+    ap.add_argument('--compact',action='store_true',help='保留原精简控制窗口')
     args = ap.parse_args()
+    unified = not args.headless and not args.compact and args.mode!='read'
+    # Older launch commands are shortcuts for a mask only.
+    if args.mask is None:
+        args.mask = m.CAN2_MASK if args.group == 7 else 0x3fff
+    if args.group == 7 and args.mask & ~m.CAN2_MASK:
+        ap.error("旧 --group 7 参数不能包含 CAN3 成员")
+    m.group_ids(args.mask)
     rclpy.init(args=[])
     node = client = root = dev = None
     executor = SingleThreadedExecutor()
     try:
-        if not args.headless:
+        if not args.headless and not unified:
             root = tk.Tk()
             root.withdraw()
-        dev = Mock(args.group) if args.mode=='sim' else serial_port(args.port)
-        node = Bridge(dev,args.mode,args.group)
+        dev = Mock(args.mask) if args.mode=='sim' else serial_port(args.port)
+        node = Bridge(dev,args.mode,args.mask)
         executor.add_node(node)
         if args.headless:
             executor.spin()
         else:
-            client = rclpy.create_node(f'fsm{args.group}_panel')
+            client = rclpy.create_node('robot14_panel')
             executor.add_node(client)
-            panel = Panel(root,client,node.prefix,args.mode,args.group)
+            if unified:
+                from unified import UnifiedPanel
+                panel = UnifiedPanel(node,client,executor)
+                panel.run()
+                return
+            panel = Panel(root,client,node.prefix,args.mode,args.mask,node.session)
             root.deiconify()
             while not panel.closing and rclpy.ok():
                 executor.spin_once(timeout_sec=.002)
@@ -168,7 +214,8 @@ def main():
         failure = None
         if node:
             try:
-                node.shutdown_link()
+                if not node.desktop or not node.desktop.done.is_set():
+                    node.shutdown_link()
             except Exception as exc:
                 failure = exc
             node.destroy_node()

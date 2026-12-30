@@ -247,7 +247,9 @@ static void disable_tests(void) {
   MotorNetwork_OnFrame(&network, 2, &f);
   assert(network.motors[0].phase == MOTOR_IDLE);
   idle(1);
+  network.motors[0].measured_velocity = 4.0f; /* Coasting in confirmed DEBUG. */
   command(R14_ENABLE, &id, 1);
+  assert(answer[3] == R14_ACK && answer[15] == 0);
   assert(network.motors[0].phase == MOTOR_STOP_WAIT);
   command(R14_DISABLE, &id, 1);
   MotorNetwork_Step(&network, ++clock_ms, sent, NULL);
@@ -287,6 +289,7 @@ static void telemetry_tests(bool dump) {
   link.next_state = 0;
   link.next_node = 1000;
   link.next_selected = 1000;
+  network.rc_owns_modes = true; /* Bit 1 alone must never imply a confirmed stop. */
   RobotLink_Step(&link, &network, &h, clock_ms, capture, dump ? &h : NULL);
   assert(answer[3] == R14_STATE && answer_size == 111);
   if (dump) {
@@ -323,6 +326,38 @@ static void host_and_workbench(void) {
   assert(!network.fault_latched && network.host_controlled == 1);
   command(R14_STOP, NULL, 0);
   assert(network.fault_latched && !network.host_controlled);
+}
+
+static void damping_handover(void) {
+  init();
+  hello(103);
+  active(1);
+  network.motors[0].feedback.mode = 2;
+  network.motors[0].feedback.velocity = 6;
+  assert(MotorNetwork_RequestMode(&network, BOARD_FSM_DAMPING, MODE_RC, clock_ms));
+  uint8_t old_set[12] = {1, 0};
+  command(R14_SET, old_set, sizeof old_set);
+  assert(!link.controlled && !network.fault_latched);
+  assert(answer[3] == R14_ACK && answer[15] == R14_ACK_RETIRED);
+  assert(network.motors[0].command.kd > 0);
+  uint8_t id = 1;
+  command(R14_DISABLE, &id, 1);
+  assert(answer[15] == R14_ACK_RETIRED && network.fsm.target == BOARD_FSM_DAMPING);
+  RobotLink_TransportFault(&link, &network, clock_ms, R14_RX_ERROR);
+  assert(!network.fault_latched);
+  command(R14_STOP, NULL, 0);
+  assert(network.fault_latched && network.stop_reason == MOTOR_STOP_REQUEST);
+
+  init();
+  hello(104);
+  active(1);
+  network.motors[0].feedback.mode = 2;
+  network.motors[0].feedback.velocity = -5;
+  uint8_t mode = BOARD_FSM_DAMPING;
+  command(R14_MODE, &mode, 1);
+  assert(answer[15] == 0 && !link.controlled && network.damping_takeover);
+  RobotLink_TransportFault(&link, &network, clock_ms, R14_RX_ERROR);
+  assert(network.fault_latched && network.stop_reason == MOTOR_STOP_TRANSPORT);
 }
 
 static void mode_protocol(void) {
@@ -364,8 +399,7 @@ static void test_group_kd(uint16_t members) {
   uint8_t data[2] = {0};
   command(R14_SET_KD, data, 2);
   assert(answer[15] == 1 && network.damping_kd_milli == 600);
-  idle(1); idle(2); idle(4);
-  if (members == ROBOT_LEG4_MASK) idle(5);
+  for (unsigned id = 1; id <= 7; ++id) idle(id);
   MotorNetwork_CheckSafety(&network, clock_ms);
   for (unsigned kd = 0; kd <= 800; kd += 50) {
     w16(data, kd);
@@ -390,7 +424,7 @@ static void leg_telemetry(uint16_t members, unsigned count) {
   hello(7);
   link.next_state = link.next_selected = 1000;
   RobotLinkHealth h = {0};
-  const uint8_t ids[] = {1, 2, 4, 5};
+  const uint8_t ids[] = {1, 2, 3, 4, 5, 6, 7};
   for (unsigned i = 0; i < 12; ++i) {
     answer_size = 0;
     RobotLink_Step(&link, &network, &h, clock_ms, capture, NULL);
@@ -399,21 +433,194 @@ static void leg_telemetry(uint16_t members, unsigned count) {
   }
 }
 
+static void group_telemetry(void) {
+  init();
+  feed(make(R14_HELLO, NULL, 0, 23, R14_HELLO_GROUPED));
+  assert(link.grouped);
+  link.next_state = 1000;
+  RobotLinkHealth h = {0};
+  for (unsigned i = 0; i < 10; ++i) {
+    RobotLink_Step(&link, &network, &h, clock_ms, capture, NULL);
+    assert(answer_size == 154 && answer[3] == R14_NODES);
+    for (unsigned k=0; k<3; ++k)
+      assert(answer[14+k*46] == 1+(3*i+k)%14);
+    clock_ms += 16;
+  }
+  hello(24);
+  assert(!link.grouped);
+}
+static uint32_t registers[0x30];
+static bool powered, corrupt_after;
+static unsigned corrupt, before_reads[0x30], after_reads[0x30];
+static float native_float(unsigned index) {
+  float value;
+  memcpy(&value, &registers[index], sizeof(value));
+  return value;
+}
+static unsigned mit_frames;
+static CanFrame queued_reply;
+static unsigned test_axis;
+static bool native_peer(void *ctx, uint8_t bus, const CanFrame *f, uint32_t now) {
+  (void)ctx;
+  unsigned id = f->id & 255U, type = f->id >> 24;
+  assert(bus == (id <= 7 ? 2 : 3) && id <= 14);
+  if (id != test_axis) return true;
+  CanFrame reply = feedback(id, powered ? 2 : 0, now);
+  if (type == 17 || type == 18) {
+    unsigned index = f->data[0];
+    assert(index < 0x30 && f->data[1] == 0x70);
+    if (type == 17) {
+      reply.id = (17U << 24) | (id << 8) | ROBOT_HOST_ID;
+      memcpy(reply.data, f->data, 4);
+      (powered ? after_reads : before_reads)[index]++;
+      w32(reply.data+4, index == corrupt && powered == corrupt_after ? 0 : registers[index]);
+    } else registers[index] = r32(f->data+4);
+  } else if (type == 3 || type == 4) {
+    powered = type == 3;
+    reply = feedback(id, powered ? 2 : 0, now);
+  } else if (type == 1) mit_frames++;
+  if (reply.id >> 24 == 2) {
+    reply.data[0]=0x81; reply.data[1]=0x45; /* ~0.125 rad */
+  }
+  queued_reply = reply;
+  return true;
+}
+static void native_tick(void) {
+  queued_reply = (CanFrame){0};
+  MotorNetwork_Step(&network,clock_ms,native_peer,NULL);
+  if (queued_reply.id) MotorNetwork_OnFrame(&network,test_axis > 7 ? 3 : 2,&queued_reply);
+}
+static void native_case(uint8_t axis,uint8_t drive, unsigned fail, bool after) {
+  memset(registers, 0, sizeof(registers));
+  memset(before_reads, 0, sizeof(before_reads));
+  memset(after_reads, 0, sizeof(after_reads));
+  corrupt_after = after;
+  test_axis = axis;
+  registers[0x1e]=0x41f00000; /* 30 */
+  registers[0x1a]=0x3e800000; /* .25 */
+  init();
+  powered = false;
+  corrupt = fail;
+  mit_frames = 0;
+  MotorNetwork_Init(&network,0,axis > 7 ? 0x3FFF : ROBOT_LEG7_MASK);
+  for (unsigned i=1;i<=(axis > 7 ? 14 : 7);i++) idle(i);
+  RobotMotor *m = &network.motors[axis-1];
+  m->measured_position = .125f;
+  MotorNetwork_CheckSafety(&network,clock_ms);
+  hello(12);
+  uint8_t en[14] = {axis,drive}, set[] = {axis,drive,0,0};
+  const uint16_t limits[] = {1200,375,420,1250,1800,700};
+  for (unsigned j=0;j<6;j++) w16(en+2+2*j,limits[j]);
+  if (axis == 1 && !fail) {
+    w16(en+8,0);
+    command(R14_ENABLE,en,14);
+    assert(answer[15]==1 && m->phase==MOTOR_IDLE);
+    w16(en+8,1250);
+  }
+  command(R14_ENABLE,en,14);
+  assert(answer_size==31 && !memcmp(answer+17,en+2,12));
+  assert(answer[15]==0 && answer[16]==axis);
+  assert(!MotorNetwork_Enable(&network,6,clock_ms));
+  for (;clock_ms<295 && !network.fault_latched;clock_ms++) {
+    if (!(clock_ms%20)) command(R14_NATIVE_SET,set,4);
+    native_tick();
+  }
+  if (fail) {
+    assert(network.stop_reason==MOTOR_STOP_PARAM && powered==after);
+    if (after) {
+      for (unsigned tick=0; tick<40; tick++,clock_ms++) native_tick();
+      assert(!powered);
+    }
+    return;
+  }
+  assert(!network.fault_latched && powered && m->phase==MOTOR_ACTIVE);
+  bool small = axis <= 3 || (axis >= 8 && axis <= 10);
+  assert(registers[5]==drive && native_float(0x18)==(small ? 4.7f : 5.3f));
+  assert(native_float(0x0b)==(small ? 5.0f : 14.0f));
+  assert(native_float(drive==5 ? 0x17 : 0x22)==(drive==5 ? .375f : 1.25f));
+  assert(before_reads[0x18] && before_reads[0x0b] && after_reads[0x18] && after_reads[0x0b]);
+  if ((axis==7 || axis==14) && drive==5) assert(m->iq_seen && m->iq==.25f && m->gains[0]==30);
+  else assert(!m->iq_seen);
+  assert(m->confirmed_ref==(drive==5?.125f:0));
+  if (drive == 2) {
+    assert(MotorNetwork_SetDrive(&network,axis,drive,-420,clock_ms));
+    assert(!MotorNetwork_SetDrive(&network,axis,drive,421,clock_ms));
+  }
+  if (drive == 5) {
+    float prev = m->feedback.position;
+    float saved_origin = m->origin;
+    for (int dir = -1; dir <= 1; dir += 2) {
+      m->origin = dir * 5.5008f;
+      m->feedback.position = dir * 5.5001f;
+      assert(MotorNetwork_TryDrive(&network,axis,drive,dir*1000,clock_ms)==0);
+      m->feedback.position = dir * 5.4998f;
+      assert(MotorNetwork_TryDrive(&network,axis,drive,dir*1000,clock_ms)==DRIVE_TRACKING);
+      assert(MotorNetwork_TryDrive(&network,axis,drive,dir*1001,clock_ms)==DRIVE_TRAVEL);
+    }
+    m->origin = saved_origin;
+    for (int sign = -1; sign <= 1; sign += 2) {
+      m->feedback.position = m->origin;
+      assert(MotorNetwork_SetDrive(&network,axis,drive,sign*1000,clock_ms));
+      m->feedback.position = m->origin - sign * .001f;
+      assert(!MotorNetwork_SetDrive(&network,axis,drive,sign*1000,clock_ms));
+      m->feedback.position = m->origin + sign * .99f;
+      assert(MotorNetwork_SetDrive(&network,axis,drive,sign*1000,clock_ms));
+      assert(!MotorNetwork_SetDrive(&network,axis,drive,sign*1001,clock_ms));
+    }
+    m->feedback.position = prev;
+    assert(MotorNetwork_SetDrive(&network,axis,drive,0,clock_ms));
+  }
+  assert(!MotorNetwork_SetDrive(&network,axis,drive==5?2:5,0,clock_ms));
+  assert(!MotorNetwork_SetCommand(&network,axis,&(RsCommand){0},clock_ms));
+  w16(set+2,(uint16_t)-40);
+  command(R14_NATIVE_SET,set,4);
+  for (;clock_ms<330;clock_ms++) native_tick();
+  assert(m->confirmed_ref==(drive==5?.125f:0)-.040f && !mit_frames);
+  uint8_t standby=BOARD_FSM_ZERO_TORQUE;
+  command(R14_MODE,&standby,1);
+  for (;clock_ms<420;clock_ms++) native_tick();
+  assert(!powered && !m->drive && m->phase==MOTOR_IDLE && !network.fault_latched);
+  if (drive==2) assert(!registers[10]);
+}
+
 int main(int argc, char **argv) {
   if (argc == 2 && !strcmp(argv[1], "--wire")) {
     telemetry_tests(true);
     return 0;
   }
+  for (uint8_t axis=1; axis<=14; ++axis) {
+    native_case(axis,2,0,false);
+    native_case(axis,5,0,false);
+  }
+  for (unsigned after=0; after<2; ++after) {
+    native_case(3,5,0x18,after);
+    native_case(1,5,0x17,after);
+    native_case(7,2,0x22,after);
+    native_case(4,2,0x0b,after);
+  }
+  init();
+  hello(42);
+  uint8_t en[14]={1,0};
+  const uint16_t limits[]={1200,375,420,1250,1800,700};
+  for (unsigned j=0;j<6;j++) w16(en+2+2*j,limits[j]);
+  command(R14_ENABLE,en,14);
+  assert(answer_size==31 && !memcmp(answer+17,en+2,12));
+  active(1);
+  assert(MotorNetwork_SetCommand(&network,1,&(RsCommand){.velocity=1.2f},clock_ms));
+  assert(!MotorNetwork_SetCommand(&network,1,&(RsCommand){.velocity=-1.201f},clock_ms));
+  network.motors[0].feedback.velocity = 1.801f;
+  MotorNetwork_CheckSafety(&network,clock_ms);
+  assert(network.stop_reason==MOTOR_STOP_TRAVEL);
   host_and_workbench();
+  damping_handover();
   mode_protocol();
   parser_tests();
   lease_batch_tests();
   disable_tests();
   telemetry_tests(false);
-  test_group_kd(ROBOT_LEG3_MASK);
-  test_group_kd(ROBOT_LEG4_MASK);
-  leg_telemetry(0x001b, 4);
-  leg_telemetry(0x000b, 3);
+  test_group_kd(ROBOT_LEG7_MASK);
+  leg_telemetry(ROBOT_LEG7_MASK, 7);
+  group_telemetry();
   fuzz();
   puts("Robot14 binary session/batch/leases/disable/telemetry/fuzz passed");
   return 0;
